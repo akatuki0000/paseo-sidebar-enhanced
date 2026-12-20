@@ -22,6 +22,8 @@ import {
 import {
   prepareChild,
   createChild,
+  applyAgentProfile,
+  type AgentProfile,
   type ChildPlan,
 } from "./client/operations.ts";
 import { preview as checkSelection } from "./client/policy.ts";
@@ -352,6 +354,9 @@ function Sidebar({
   const [newFolder, setNewFolder] = useState("");
   const [parentQuery, setParentQuery] = useState("");
   const [plan, setPlan] = useState<ChildPlan | null>(null);
+  const [profileMode, setProfileMode] = useState(false);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const choiceRequest = React.useRef(0);
   const [childTitle, setChildTitle] = useState("");
   const [childPrompt, setChildPrompt] = useState("");
   // Devin child session: the parent's summary that is attached to the first message.
@@ -367,6 +372,8 @@ function Sidebar({
   function closeMenu() {
     if (operationRef.current) return;
     summaryToken.current++;
+    choiceRequest.current++;
+    setProfileLoading(false);
     inspect("");
     setMenuPage("menu");
     setPlan(null);
@@ -1401,6 +1408,8 @@ function Sidebar({
         row.item,
       );
       setPlan(result);
+      setProfileMode(false);
+      setProfileLoading(false);
       setChildTitle("");
       setChildPrompt("");
       requestRef.current = crypto.randomUUID();
@@ -1460,6 +1469,8 @@ function Sidebar({
   }
   type Choices = {
     providers: string[];
+    profiles: AgentProfile[];
+    profileNote?: string;
     models: {
       id: string;
       label: string;
@@ -1472,17 +1483,32 @@ function Sidebar({
   const [choices, setChoices] = useState<Choices | null>(null);
   // Provider / model / thinking / mode choices of the host, for a new session.
   async function loadChoices(host: string, cwd: string, provider: string) {
+    const mine = ++choiceRequest.current;
     try {
       const api = getPaseoClient(host);
-      const [avail, models, modes] = await Promise.all([
+      const [avail, models, modes, profileResult] = await Promise.all([
         api.providers.listAvailable(),
         api.providers.listModels(provider as never, { cwd }),
         api.providers.listModes(provider as never, { cwd }),
+        api.config.get().then(
+          ({ config }) => ({ profiles: config.agentProfiles ?? [], note: undefined }),
+          (e) => ({
+            profiles: [],
+            note: e instanceof Error ? e.message : "プロファイルを取得できません",
+          }),
+        ),
       ]);
+      if (mine !== choiceRequest.current) return;
+      const providers = avail.providers.filter((p) => p.available).map((p) => p.provider);
+      const profiles = profileResult.profiles.filter(
+        (profile, index, list) =>
+          providers.includes(profile.provider) &&
+          list.findIndex((p) => p.id === profile.id) === index,
+      );
       setChoices({
-        providers: avail.providers
-          .filter((p) => p.available)
-          .map((p) => p.provider),
+        providers,
+        profiles,
+        profileNote: profileResult.note,
         models: (models.models ?? [])
           .filter((m) => m.isSelectable !== false)
           .map((m) => ({
@@ -1497,8 +1523,11 @@ function Sidebar({
         modes: (modes.modes ?? []).map((m) => ({ id: m.id, label: m.label })),
       });
     } catch (e) {
+      if (mine !== choiceRequest.current) return;
       setChoices({
         providers: [],
+        profiles: [],
+        profileNote: e instanceof Error ? e.message : "プロファイルを取得できません",
         models: [],
         modes: [],
         note: e instanceof Error ? e.message : "選択肢を取得できません",
@@ -1507,9 +1536,36 @@ function Sidebar({
   }
   function pickProvider(provider: string) {
     if (!plan) return;
-    setPlan({ ...plan, provider, model: "", mode: null, thinking: null });
+    setProfileMode(false);
+    setProfileLoading(false);
+    setPlan({
+      ...plan, provider, model: "", mode: null, thinking: null, profile: undefined,
+    });
     setChoices(null);
     void loadChoices(plan.parent.host, plan.parent.cwd ?? "", provider);
+  }
+  function pickProfileMode() {
+    if (!plan || profileMode) return;
+    setProfileMode(true);
+    setPlan({ ...plan, model: "", mode: null, thinking: null, profile: undefined });
+  }
+  async function pickProfile(profile: AgentProfile) {
+    if (!plan || !profileMode) return;
+    const mine = ++choiceRequest.current;
+    setProfileLoading(true);
+    report("");
+    setPlan({ ...plan, model: "", mode: null, thinking: null, profile: undefined });
+    try {
+      const selectedPlan = await applyAgentProfile(
+        getPaseoClient(plan.parent.host), plan, profile,
+      );
+      if (mine === choiceRequest.current) setPlan(selectedPlan);
+    } catch (e) {
+      if (mine === choiceRequest.current)
+        report(e instanceof Error ? e.message : "プロファイルを適用できません");
+    } finally {
+      if (mine === choiceRequest.current) setProfileLoading(false);
+    }
   }
   function pickModel(id: string) {
     if (!plan || !choices) return;
@@ -1560,6 +1616,8 @@ function Sidebar({
         row.item,
       );
       setPlan({ ...result, independent: true, devinChild: true });
+      setProfileMode(false);
+      setProfileLoading(false);
       setChoices(null);
       void loadChoices(row.item.host, row.item.cwd ?? "", result.provider);
       setChildTitle("");
@@ -1627,6 +1685,8 @@ function Sidebar({
         template.item,
       );
       setPlan({ ...result, independent: true });
+      setProfileMode(false);
+      setProfileLoading(false);
       setChoices(null);
       void loadChoices(
         template.item.host,
@@ -1689,6 +1749,8 @@ function Sidebar({
       !plan ||
       operationRef.current ||
       retainedRequest.current ||
+      profileLoading ||
+      (plan.independent && (!plan.model || (profileMode && !plan.profile))) ||
       !online.has(plan.parent.host)
     )
       return;
@@ -2997,50 +3059,90 @@ function Sidebar({
                         chip(
                           p,
                           () => pickProvider(p),
-                          p === plan.provider,
+                          !profileMode && p === plan.provider,
                           c.accent,
                         ),
                       )}
+                      {chip("Paseo プロファイル", pickProfileMode, profileMode, c.accent)}
                     </View>
-                    {caption("Model")}
-                    {!choices ? (
-                      <Text style={panelHint}>読み込み中…</Text>
-                    ) : (
-                      <ScrollView style={{ maxHeight: 110 }}>
-                        <View style={{ ...line, flexWrap: "wrap" }}>
-                          {choices.models.map((m) =>
-                            chip(
-                              m.label,
-                              () => pickModel(m.id),
-                              m.id === plan.model,
-                              c.accent,
-                            ),
-                          )}
-                        </View>
-                      </ScrollView>
-                    )}
-                    {!!choices?.note && (
-                      <Text style={{ ...panelHint, color: panelWarning }}>
-                        {choices.note}
-                      </Text>
-                    )}
-                    {!!choices?.models.find((m) => m.id === plan.model)
-                      ?.thinking.length && (
+                    {profileMode ? (
                       <>
-                        {caption("思考の深さ")}
-                        <View style={{ ...line, flexWrap: "wrap" }}>
-                          {choices!.models
-                            .find((m) => m.id === plan.model)!
-                            .thinking.map((t) =>
+                        {caption("エージェントプロファイル")}
+                        {!choices || profileLoading ? (
+                          <Text style={panelHint}>読み込み中…</Text>
+                        ) : (
+                          <ScrollView style={{ maxHeight: 150 }}>
+                            {choices.profiles.map((profile) => (
+                              <View key={profile.id}>
+                                {button(
+                                  profile.name,
+                                  () => void pickProfile(profile),
+                                  plan.profile?.id === profile.id,
+                                  "プロファイル " + profile.name,
+                                  busy,
+                                )}
+                                <Text style={panelHint}>
+                                  {profile.provider} / {profile.model?.trim() || "既定モデル"}
+                                </Text>
+                              </View>
+                            ))}
+                          </ScrollView>
+                        )}
+                        {choices?.profileNote && (
+                          <Text style={panelHint}>{choices.profileNote}</Text>
+                        )}
+                        {choices && !choices.profiles.length && !choices.profileNote && (
+                          <Text style={panelHint}>利用可能なエージェントプロファイルがありません</Text>
+                        )}
+                        {plan.profile && !profileLoading && (
+                          <View style={card}>
+                            <Text style={label}>{plan.provider} / {plan.model}</Text>
+                            <Text style={label}>Mode: {plan.mode ?? "既定"} · Thinking: {plan.thinking ?? "既定"}</Text>
+                            <Text style={panelHint}>プロファイルの設定を自動適用します。</Text>
+                          </View>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                      {caption("Model")}
+                      {!choices ? (
+                        <Text style={panelHint}>読み込み中…</Text>
+                      ) : (
+                        <ScrollView style={{ maxHeight: 110 }}>
+                          <View style={{ ...line, flexWrap: "wrap" }}>
+                            {choices.models.map((m) =>
                               chip(
-                                t.label,
-                                () => setPlan({ ...plan, thinking: t.id }),
-                                t.id === plan.thinking,
+                                m.label,
+                                () => pickModel(m.id),
+                                m.id === plan.model,
                                 c.accent,
                               ),
                             )}
-                        </View>
-                      </>
+                          </View>
+                        </ScrollView>
+                      )}
+                      {!!choices?.note && (
+                        <Text style={{ ...panelHint, color: panelWarning }}>
+                          {choices.note}
+                        </Text>
+                      )}
+                      {!!choices?.models.find((m) => m.id === plan.model)
+                        ?.thinking.length && (
+                        <>
+                          {caption("思考の深さ")}
+                          <View style={{ ...line, flexWrap: "wrap" }}>
+                            {choices!.models
+                              .find((m) => m.id === plan.model)!
+                              .thinking.map((t) =>
+                                chip(
+                                  t.label,
+                                  () => setPlan({ ...plan, thinking: t.id }),
+                                  t.id === plan.thinking,
+                                  c.accent,
+                                ),
+                              )}
+                          </View>
+                          </>
                     )}
                     {!!choices?.modes.length && (
                       <>
@@ -3056,6 +3158,8 @@ function Sidebar({
                           )}
                         </View>
                       </>
+                    )}
+                    </>
                     )}
                   </>
                 ) : (
@@ -3159,7 +3263,8 @@ function Sidebar({
                     busy ||
                       summaryBusy ||
                       retainedRequest.current ||
-                      (plan.independent && !plan.model),
+                      profileLoading ||
+                      (plan.independent && (!plan.model || (profileMode && !plan.profile))),
                   )}
                 </View>
               </>

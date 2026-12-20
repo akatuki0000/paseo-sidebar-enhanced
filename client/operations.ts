@@ -1,7 +1,10 @@
 import type { getPaseoClient } from "@getpaseo/plugin/client";
+import type { Item } from "./tree.ts";
 
 type PaseoApi = ReturnType<typeof getPaseoClient>;
-import type { Item } from "./tree.ts";
+export type AgentProfile = NonNullable<
+  Awaited<ReturnType<PaseoApi["config"]["get"]>>["config"]["agentProfiles"]
+>[number];
 
 export type ChildPlan = {
   parent: Item;
@@ -13,7 +16,36 @@ export type ChildPlan = {
   independent?: boolean;
   // True: a Devin "child session" — an independent session that starts with the parent's summary.
   devinChild?: boolean;
+  profile?: AgentProfile;
 };
+
+export async function applyAgentProfile(
+  api: PaseoApi,
+  plan: ChildPlan,
+  profile: AgentProfile,
+): Promise<ChildPlan> {
+  const provider = profile.provider.trim();
+  let model = profile.model?.trim() ?? "";
+  if (!model) {
+    const catalog = await api.providers.listModels(provider as never, {
+      cwd: plan.parent.cwd ?? "",
+    });
+    if (catalog.error) throw Error(catalog.error);
+    const selectable = (catalog.models ?? []).filter(
+      (m) => m.isSelectable !== false,
+    );
+    model = (selectable.find((m) => m.isDefault) ?? selectable[0])?.id ?? "";
+    if (!model) throw Error("プロファイルの既定モデルを特定できません");
+  }
+  return {
+    ...plan,
+    provider,
+    model,
+    mode: profile.modeId?.trim() || null,
+    thinking: profile.thinkingOptionId?.trim() || null,
+    profile,
+  };
+}
 
 export async function prepareChild(
   api: PaseoApi,
@@ -73,6 +105,12 @@ export async function createChild(
       provider: plan.provider + "/" + plan.model,
       modeId: plan.mode ?? undefined,
       thinkingOptionId: plan.thinking ?? undefined,
+      ...(plan.profile
+        ? {
+            options: plan.profile.options ?? plan.profile.featureValues,
+            systemPrompt: plan.profile.systemPrompt?.trim() || undefined,
+          }
+        : {}),
     },
     title: title.trim() || undefined,
     prompt: prompt.trim() || undefined,

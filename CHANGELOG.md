@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.28
+
+- Added a Paseo agent-profile option to the provider picker for Devin child sessions and independent session creation. Select a saved host profile to automatically apply its provider, model, mode, thinking depth, provider options and system prompt. If the profile has no model, use its provider’s listed default (or first selectable model).
+- Manual provider/model selection and the parent settings for Paseo sub-agents remain available.
+
 ## 0.1.0-alpha.27
 
 - Successful batch archive and permanent deletion now clear the selection, return to the session tree, and show a completion message; interrupted operations retain their review and results.

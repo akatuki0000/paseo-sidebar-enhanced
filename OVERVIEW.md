@@ -7,6 +7,7 @@ Devin Sidebar Enhanced for Paseo adds a compact hierarchical sidebar, session st
 - Safe tab hiding and reopening from the sidebar or session list.
 - Conversation history search and Markdown / JSON export.
 - Devin child sessions inherit an editable parent summary generated through the configured Devin ACP provider.
+- Saved Paseo agent profiles can configure a Devin child or independent session with its provider, model, mode, thinking depth, options and system prompt.
 - Devin Desktop folder, parent and usage quota synchronization from a temporary read-only database copy.
 - Archive and permanent delete require explicit typed confirmation and re-check the target. Running sessions, open tabs and surviving children can be affected and are reported in the confirmation.
 

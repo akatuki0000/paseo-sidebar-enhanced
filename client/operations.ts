@@ -76,20 +76,43 @@ export async function prepareChild(
   };
 }
 
-// Devin (a generic ACP provider) has no system-prompt field, so a profile's
-// systemPrompt would be accepted by Paseo and never reach the model. For Devin the
-// instructions are therefore placed at the start of the first message, the same
-// way the client already attaches <parent_session_context>.
-export function withProfileInstructions(plan: ChildPlan, prompt: string) {
+// Providers that have no system-prompt field (Devin over ACP): Paseo stores a profile's
+// systemPrompt but the model never sees it, so the instructions are placed at the start of
+// the first message instead, the same way the client attaches <parent_session_context>.
+// The list is a plugin setting; this is its default.
+export const DEFAULT_INLINE_PROVIDERS = ["devin-acp"];
+const BLOCK_START = '<system_prompt note="Paseo agent profile';
+export function profileInstructionBlock(name: string, system: string) {
+  return (
+    BLOCK_START +
+    " '" +
+    name +
+    "' instructions, attached by the user's client. Follow them as system-level instructions for this whole session.\">\n" +
+    system.trim() +
+    "\n</system_prompt>"
+  );
+}
+// Puts the block at the start of a prompt, replacing a profile block already there.
+export function insertProfileInstructions(prompt: string, block: string) {
+  const rest = prompt.startsWith(BLOCK_START)
+    ? prompt.replace(
+        /^<system_prompt note="Paseo agent profile[\s\S]*?<\/system_prompt>\s*/,
+        "",
+      )
+    : prompt;
+  return block + (rest.trim() ? "\n\n" + rest : "");
+}
+export function withProfileInstructions(
+  plan: ChildPlan,
+  prompt: string,
+  providers: readonly string[] = DEFAULT_INLINE_PROVIDERS,
+) {
   const system = plan.profile?.systemPrompt?.trim();
-  if (!system || plan.provider !== "devin-acp") return prompt;
+  if (!system || !providers.includes(plan.provider)) return prompt;
   const task = prompt.trim();
   return (
-    "<system_prompt note=\"Paseo agent profile '" +
-    (plan.profile?.name ?? "") +
-    "' instructions, attached by the user's client. Follow them as system-level instructions for this whole session.\">\n" +
-    system +
-    "\n</system_prompt>\n\n" +
+    profileInstructionBlock(plan.profile?.name ?? "", system) +
+    "\n\n" +
     (task ||
       "（最初のタスクはまだありません。上記の指示を踏まえ、ユーザーの最初の指示を待ってください。）")
   );
@@ -101,6 +124,7 @@ export async function createChild(
   title: string,
   prompt: string,
   requestId: string,
+  inlineProviders?: readonly string[],
 ) {
   const latest = await prepareChild(api, plan.parent);
   // An independent session runs with the settings picked in the dialog, so only the
@@ -132,7 +156,9 @@ export async function createChild(
         : {}),
     },
     title: title.trim() || undefined,
-    prompt: withProfileInstructions(plan, prompt).trim() || undefined,
+    prompt:
+      withProfileInstructions(plan, prompt, inlineProviders).trim() ||
+      undefined,
     background: false,
   });
   return handle.id;

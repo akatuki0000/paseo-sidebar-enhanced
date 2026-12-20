@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.32
+
+- New-session composer button "プロファイル指示を入れる": Paseo's own model picker copies a profile's settings, but a provider without a system-prompt field (Devin over ACP) never receives the profile's system prompt, and the SDK offers no hook to change the first message. When the screen's provider is one of the listed providers, the button lists that provider's profiles that have a system prompt (profiles matching the current model, mode and thinking first) and puts the chosen profile's instructions, in the same `<system_prompt>` block the child-session dialog uses, at the start of the prompt, where it can be read and edited. Choosing again replaces the block instead of stacking it. Plugins cannot read which profile was picked in the model picker, so the profile is chosen again here.
+- New setting (Settings → Sidebar Enhanced → プロファイルの指示): the providers that get profile instructions in the first message, comma separated; default `devin-acp`. It drives both the composer button and the child-session / new-session dialog. Paseo's `supportsAppendSystemPrompt` capability flag is not used: plugin ACP providers report it as true without delivering the prompt.
+
 ## 0.1.0-alpha.31
 
 - Devin child sessions and new sessions created with a Paseo agent profile now deliver the profile's system prompt. Paseo stores `systemPrompt`, but `devin-acp` (an ACP provider) has no instruction field, so the model never saw it. For `devin-acp` the instructions are placed at the start of the first message as a `<system_prompt>` block (`withProfileInstructions`, client/operations.ts); other providers are untouched, and the profile card says so. An empty task still starts one wait-for-instructions turn. Sessions started from Paseo's own model picker are not affected by this plugin.

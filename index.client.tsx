@@ -24,6 +24,9 @@ import {
   prepareChild,
   createChild,
   applyAgentProfile,
+  DEFAULT_INLINE_PROVIDERS,
+  profileInstructionBlock,
+  insertProfileInstructions,
   type AgentProfile,
   type ChildPlan,
 } from "./client/operations.ts";
@@ -57,9 +60,11 @@ import {
   useProjects,
   useHosts,
   useSettings,
+  useComposer,
   type PluginSidebarViewProps,
   type PluginSurfaceProps,
   type PluginClientContext,
+  type PluginComposerItemProps,
 } from "@getpaseo/plugin/client";
 import { tree, key, flatten, type Row } from "./client/tree.ts";
 import { devinAnnotations, summarizeParent } from "./shared/devin.ts";
@@ -81,6 +86,8 @@ const schema = z.object({
   order: z.array(z.string()).default([]),
   folders: z.record(z.string(), z.string()).default({}),
   parents: z.record(z.string(), z.string()).default({}),
+  // Providers without a system-prompt field: profile instructions go into the first message.
+  inlineProviders: z.array(z.string()).default(DEFAULT_INLINE_PROVIDERS),
 });
 const prefs = defineSettings({
   id: "tree",
@@ -1829,6 +1836,7 @@ function Sidebar({
         childTitle,
         firstPrompt,
         requestRef.current,
+        s.inlineProviders,
       );
       if (plan.devinChild)
         save({
@@ -3147,9 +3155,9 @@ function Sidebar({
                             <Text style={label}>{plan.provider} / {plan.model}</Text>
                             <Text style={label}>Mode: {plan.mode ?? "既定"} · Thinking: {plan.thinking ?? "既定"}</Text>
                             <Text style={panelHint}>プロファイルの設定を自動適用します。</Text>
-                            {plan.provider === "devin-acp" && plan.profile.systemPrompt?.trim() && (
+                            {s.inlineProviders.includes(plan.provider) && plan.profile.systemPrompt?.trim() && (
                               <Text style={panelHint}>
-                                Devin にはシステムプロンプトの受け口がないため、プロファイルの指示を最初のメッセージの先頭に付けます（指示が空でも、指示待ちの1ターンが発生します）。
+                                このプロバイダーにはシステムプロンプトの受け口がないため、プロファイルの指示を最初のメッセージの先頭に付けます（指示が空でも、指示待ちの1ターンが発生します）。
                               </Text>
                             )}
                           </View>
@@ -3564,6 +3572,120 @@ function Sidebar({
   );
 }
 // Settings → Plugins → Devin Sidebar Enhanced for Paseo. Same device settings as the sidebar's 表示設定 panel.
+// A button in the new-session composer: Paseo's own model picker applies a profile, but a
+// provider without a system-prompt field (Devin) never receives the profile's prompt. The
+// button puts it at the start of the prompt, where the user can see and edit it.
+function ProfileInstructionsItem({ theme, host }: PluginComposerItemProps) {
+  const c = theme.colors;
+  const controls = controlColors(c);
+  const composer = useComposer();
+  const settings = useSettings(prefs);
+  const providers =
+    settings.status === "ready"
+      ? settings.values.inlineProviders
+      : DEFAULT_INLINE_PROVIDERS;
+  const provider = composer.agent.provider;
+  const active =
+    composer.context !== "agent" && !!provider && providers.includes(provider);
+  const [profiles, setProfiles] = useState<AgentProfile[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const [done, setDone] = useState("");
+  useEffect(() => {
+    if (!active) return;
+    let live = true;
+    getPaseoClient(host.id)
+      .config.get()
+      .then(
+        ({ config }) => live && setProfiles(config.agentProfiles ?? []),
+        () => live && setProfiles([]),
+      );
+    return () => {
+      live = false;
+    };
+  }, [active, host.id]);
+  if (!active) return null;
+  const same = (p: AgentProfile) =>
+    (!p.model || p.model === composer.agent.model) &&
+    (!p.modeId || p.modeId === composer.agent.mode) &&
+    (!p.thinkingOptionId || p.thinkingOptionId === composer.agent.thinking);
+  const mine = (profiles ?? [])
+    .filter((p) => p.provider === provider && p.systemPrompt?.trim())
+    .sort((a, b) => Number(same(b)) - Number(same(a)));
+  if (!mine.length) return null;
+  const insert = (p: AgentProfile) => {
+    composer.setPrompt(
+      insertProfileInstructions(
+        composer.prompt,
+        profileInstructionBlock(p.name, p.systemPrompt ?? ""),
+      ),
+    );
+    setDone("「" + p.name + "」の指示を入力欄の先頭に入れました");
+    setOpen(false);
+  };
+  return (
+    <View style={{ gap: 6 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="プロファイル指示を入れる"
+        onPress={() => setOpen(!open)}
+        style={{
+          alignSelf: "flex-start",
+          borderWidth: 1,
+          borderColor: open ? c.accent : controls.border,
+          backgroundColor: controls.button,
+          borderRadius: 999,
+          paddingHorizontal: 10,
+          paddingVertical: 4,
+        }}
+      >
+        <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "600" }}>
+          プロファイル指示を入れる
+        </Text>
+      </Pressable>
+      {done !== "" && !open && (
+        <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{done}</Text>
+      )}
+      {open && (
+        <View
+          style={{
+            borderWidth: 1,
+            borderColor: c.surface2,
+            backgroundColor: c.surface1,
+            borderRadius: 8,
+            padding: 6,
+            gap: 4,
+          }}
+        >
+          <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
+            このプロバイダーにはシステムプロンプトの受け口がないため、指示を入力欄の先頭に入れます。
+          </Text>
+          {mine.map((p) => (
+            <Pressable
+              key={p.id}
+              accessibilityRole="button"
+              accessibilityLabel={"プロファイル指示 " + p.name}
+              onPress={() => insert(p)}
+              style={{
+                borderWidth: 1,
+                borderColor: same(p) ? c.accent : controls.border,
+                backgroundColor: controls.button,
+                borderRadius: 6,
+                paddingHorizontal: 8,
+                paddingVertical: 5,
+              }}
+            >
+              <Text style={{ color: c.foreground, fontSize: 12.5 }}>
+                {p.name}
+                {same(p) ? "（現在の設定と一致）" : ""}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+    </View>
+  );
+}
+
 function SettingsScreen({ theme }: PluginSurfaceProps) {
   const c = theme.colors;
   const controls = controlColors(c);
@@ -3786,6 +3908,47 @@ function SettingsScreen({ theme }: PluginSurfaceProps) {
           )}
         </>,
       )}
+      {group(
+        "プロファイルの指示",
+        <View style={{ padding: 14, gap: 6 }}>
+          <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>
+            最初のメッセージに指示を付けるプロバイダー
+          </Text>
+          <Text
+            style={{ color: c.foregroundMuted, fontSize: 12.5, lineHeight: 18 }}
+          >
+            システムプロンプトの受け口がないプロバイダーのID（カンマ区切り）。Paseo
+            はプロファイルの指示を保存するだけで、これらのモデルには届きません。ここに挙げたプロバイダーでは、子セッションの作成と新規セッションの入力欄のボタンが、指示を最初のメッセージの先頭に付けます。既定は devin-acp です。
+          </Text>
+          <TextInput
+            accessibilityLabel="指示を付けるプロバイダー"
+            defaultValue={s.inlineProviders.join(", ")}
+            editable={ready}
+            onEndEditing={(e) => {
+              const next = Array.from(
+                new Set(
+                  e.nativeEvent.text
+                    .split(/[,\s]+/)
+                    .map((x) => x.trim())
+                    .filter(Boolean),
+                ),
+              );
+              if (JSON.stringify(next) !== JSON.stringify(s.inlineProviders))
+                save({ inlineProviders: next });
+            }}
+            style={{
+              color: c.foreground,
+              backgroundColor: controls.field,
+              borderWidth: 1,
+              borderColor: controls.border,
+              borderRadius: 8,
+              paddingHorizontal: 10,
+              paddingVertical: 7,
+              fontSize: 13,
+            }}
+          />
+        </View>,
+      )}
       <Text
         style={{ color: c.foregroundMuted, fontSize: 12.5, lineHeight: 18 }}
       >
@@ -3844,6 +4007,14 @@ export default function contribute(client: PluginClientContext) {
     return <Sidebar {...props} tabs={tabs} client={client} />;
   }
   const cleanup = [
+    ...(typeof client.addComposerItem === "function"
+      ? [
+          client.addComposerItem({
+            id: "profile-instructions",
+            Component: ProfileInstructionsItem,
+          }),
+        ]
+      : []),
     client.addSettingsScreen({
       id: "settings",
       title: "Sidebar Enhanced",

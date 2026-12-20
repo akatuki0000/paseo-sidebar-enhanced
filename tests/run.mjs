@@ -335,3 +335,20 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   assert.equal(withProfileInstructions({ provider: "devin-acp" }, "task"), "task");
   console.log("PASS profile instructions reach Devin through the first message");
 }
+{
+  const { withProfileInstructions, insertProfileInstructions, profileInstructionBlock, DEFAULT_INLINE_PROVIDERS } = await import("../client/operations.ts");
+  assert.deepEqual(DEFAULT_INLINE_PROVIDERS, ["devin-acp"]);
+  const plan = (provider) => ({ provider, profile: { id: "p", name: "Planner", provider, systemPrompt: "Plan first." } });
+  // The provider list is a setting: another provider can be added, or Devin removed.
+  assert(withProfileInstructions(plan("other-acp"), "task", ["devin-acp", "other-acp"]).startsWith("<system_prompt"));
+  assert.equal(withProfileInstructions(plan("devin-acp"), "task", []), "task");
+  // The composer button puts the block first and replaces a block that is already there.
+  const block = profileInstructionBlock("Planner", " Plan first. ");
+  assert(block.endsWith("Plan first.\n</system_prompt>"));
+  assert.equal(insertProfileInstructions("", block), block);
+  assert.equal(insertProfileInstructions("my task", block), block + "\n\nmy task");
+  const again = insertProfileInstructions(insertProfileInstructions("my task", block), profileInstructionBlock("Other", "Other rules."));
+  assert(again.includes("Other rules.") && !again.includes("Plan first."), "a profile block is replaced, not stacked");
+  assert(again.endsWith("\n\nmy task"));
+  console.log("PASS profile instruction providers setting and composer insertion");
+}

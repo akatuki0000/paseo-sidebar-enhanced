@@ -16,6 +16,7 @@ import {
 import {
   previewLifecycle,
   executeLifecycle,
+  renameSession,
   type LifecyclePlan,
   type LifecycleRequest,
 } from "./shared/lifecycle.ts";
@@ -172,6 +173,8 @@ function Sidebar({
     spaces = useWorkspaces({ groupBy: workspaceGroup }),
     hosts = useHosts();
   const settings = useSettings(prefs);
+  const settingsRef = React.useRef(settings);
+  settingsRef.current = settings;
   const protectionSettings = useSettings(protection);
   const identifyHost = useRpc(protectionHost);
   const [protectionHostId, setProtectionHostId] = useState("");
@@ -259,6 +262,7 @@ function Sidebar({
     }
   });
   const requestPreview = useRpc(previewLifecycle);
+  const renameOnHost = useRpc(renameSession);
   const forkPrepare = useRpc(prepareNativeFork),
     forkPreview = useRpc(previewNativeFork),
     forkExecute = useRpc(executeNativeFork);
@@ -730,20 +734,60 @@ function Sidebar({
       </Text>
     </Pressable>
   );
-  function commitRename(row: Row) {
+  async function commitRename(row: Row) {
+    if (operationRef.current || settings.status !== "ready" || settings.saving) return;
     const name = alias.trim();
-    // Typing the original title back clears the override.
-    const original = row.item ? row.item.title || row.item.id : "";
-    save({
-      aliases: {
-        ...s.aliases,
-        [row.key]: row.item && name === original ? "" : name,
-      },
-      groups: row.item
-        ? s.groups
-        : { ...s.groups, [row.key]: groupName.trim() },
-    });
-    closeMenu();
+    if (!row.item) {
+      save({
+        aliases: { ...s.aliases, [row.key]: name },
+        groups: { ...s.groups, [row.key]: groupName.trim() },
+      });
+      closeMenu();
+      return;
+    }
+    const item = row.item;
+    if (!name) {
+      // Clear an alias saved by an older plugin version; preserve Paseo's current title.
+      save({ aliases: { ...s.aliases, [row.key]: "" } });
+      closeMenu();
+      return;
+    }
+    if (!online.has(item.host) || (row.warning && row.warning !== "親不明")) {
+      report("セッションの接続・所属を確認できません");
+      return;
+    }
+    operationRef.current = true;
+    setBusy(true);
+    report("");
+    let completed = false;
+    try {
+      await renameOnHost({
+        host: item.host,
+        id: item.id,
+        workspace: item.workspace,
+        name,
+      });
+      // Older releases stored a device-local alias. Clear it only after the host accepts the rename.
+      const latest = settingsRef.current;
+      if (latest.status !== "ready" || latest.saving) {
+        throw Error("Paseoの名前は更新済みです。表示名の設定を再確認してください");
+      }
+      if (latest.values.aliases[row.key]) {
+        const aliases = { ...latest.values.aliases };
+        delete aliases[row.key];
+        if (!(await latest.save({ ...latest.values, aliases }, latest.revision))) {
+          throw Error("Paseoの名前は更新済みです。端末の表示名を解除できませんでした");
+        }
+      }
+      completed = true;
+      report("セッション名を変更しました", true);
+    } catch (e) {
+      report(e instanceof Error ? e.message : "セッション名を変更できません");
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+      if (completed) closeMenu();
+    }
   }
   const rootRef = React.useRef<unknown>(null);
   // Tooltip with the full name, shown after the pointer rests on a row for 1 s.
@@ -2757,7 +2801,8 @@ function Sidebar({
                   selectTextOnFocus
                   value={alias}
                   onChangeText={setAlias}
-                  onSubmitEditing={() => commitRename(d)}
+                  editable={!busy}
+                  onSubmitEditing={() => void commitRename(d)}
                   onKeyPress={(e) => {
                     if ((e.nativeEvent as { key?: string }).key === "Escape")
                       closeMenu();
@@ -2773,17 +2818,20 @@ function Sidebar({
                       placeholderTextColor={c.foregroundMuted}
                       value={groupName}
                       onChangeText={setGroupName}
-                      onSubmitEditing={() => commitRename(d)}
+                      onSubmitEditing={() => void commitRename(d)}
                       style={{ ...label, ...field }}
                     />
                   </>
                 )}
                 <View style={{ ...line, marginTop: 4 }}>
-                  {button("保存", () => commitRename(d), true)}
-                  {button("キャンセル", () => closeMenu())}
+                  {button("保存", () => void commitRename(d), true, "保存", busy)}
+                  {button("キャンセル", () => closeMenu(), false, "キャンセル", busy)}
                 </View>
+                {error && !noteOk && <Text style={{ ...panelHint, color: c.statusDanger }}>{error}</Text>}
                 <Text style={panelHint}>
-                  空にすると元の名前に戻ります（この端末の表示のみ）。
+                  {d.item
+                    ? "セッション名をPaseoと同期します。空欄では旧版の端末内表示名を解除します。"
+                    : "空にすると元の名前に戻ります（この端末の表示のみ）。"}
                 </Text>
               </>
             )}

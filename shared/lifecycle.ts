@@ -28,3 +28,14 @@ export const executeLifecycle = defineRpc({
 });
 export type LifecycleRequest = z.infer<typeof request>;
 export type LifecyclePlan = z.infer<typeof plan>;
+
+export const renameSession = defineRpc({
+  name: "session.rename",
+  input: z.object({
+    host: z.string().min(1),
+    id: z.string().uuid(),
+    workspace: z.string().min(1),
+    name: z.string().trim().min(1).refine((name) => !/[\r\n\0]/.test(name)),
+  }),
+  output: z.object({ title: z.string() }),
+});

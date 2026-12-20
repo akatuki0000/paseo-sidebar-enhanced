@@ -23,6 +23,7 @@ import { randomUUID } from "node:crypto";
 import {
   previewLifecycle,
   executeLifecycle,
+  renameSession,
   type LifecycleRequest,
 } from "./shared/lifecycle.ts";
 import { validateLeaf } from "./server/lifecycle.ts";
@@ -102,7 +103,7 @@ export default function contribute(server: PluginServerContext) {
       throw Error("プラグインのホストを確認できません");
     return home;
   }
-  async function deleteCli(home: string, host: string, id: string) {
+  async function officialCli(home: string, host: string) {
     const cli = process.env.PASEO_CLI;
     if (!cli || !isAbsolute(cli))
       throw Error("このdaemonの公式CLIを確認できません");
@@ -113,6 +114,10 @@ export default function contribute(server: PluginServerContext) {
       !lock.listen
     )
       throw Error("CLIの接続先を確認できません");
+    return cli;
+  }
+  async function deleteCli(home: string, host: string, id: string) {
+    const cli = await officialCli(home, host);
     const result = await execCommand(
       cli,
       ["agent", "delete", id, "--home", home, "--json"],
@@ -330,6 +335,35 @@ export default function contribute(server: PluginServerContext) {
     } finally {
       busy = false;
     }
+  });
+  server.handle(renameSession, async (input, { paseo }) => {
+    const home = await identity(input.host);
+    const handle = paseo.agents.ref(input.id);
+    const before = (await handle.refresh())?.agent;
+    if (
+      handle.address.serverId !== input.host ||
+      before?.id !== input.id ||
+      before.workspaceId !== input.workspace
+    )
+      throw Error("セッションの同一性を確認できません");
+    if (before.title === input.name) return { title: input.name };
+    const cli = await officialCli(home, input.host);
+    const result = await execCommand(
+      cli,
+      ["agent", "update", input.id, "--name=" + input.name, "--home", home, "--json"],
+      { timeout: 15000, maxBuffer: 65536, cwd: home },
+    );
+    const parsed = JSON.parse(result.stdout);
+    const output = parsed.data ?? parsed;
+    const after = (await handle.refresh())?.agent;
+    if (
+      output.agentId !== input.id ||
+      output.name !== input.name ||
+      after?.title !== input.name ||
+      after.workspaceId !== input.workspace
+    )
+      throw Error("セッション名の更新結果を確認できません");
+    return { title: input.name };
   });
   server.handle(previewLifecycle, async (input, { paseo }) => {
     await identity(input.host);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-alpha.29
+
+- Session rename now updates the Paseo agent title through the verified host CLI, so the session tree and existing chat tab show the same name. Saving a legacy device-only alias applies it to the host title and clears the alias after confirmation. Group display names remain device-local.
+
 ## 0.1.0-alpha.28
 
 - Added a Paseo agent-profile option to the provider picker for Devin child sessions and independent session creation. Select a saved host profile to automatically apply its provider, model, mode, thinking depth, provider options and system prompt. If the profile has no model, use its provider’s listed default (or first selectable model).

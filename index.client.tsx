@@ -564,6 +564,22 @@ function Sidebar({
     paddingVertical: 2,
     marginHorizontal: 1,
   } as const;
+  const rowControl = {
+    ...smallButton,
+    width: s.large ? 20 : 16,
+    height: s.large ? 23 : 19,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    marginHorizontal: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  } as const;
+  const checkbox = {
+    width: s.large ? 22 : 19,
+    height: s.large ? 24 : 21,
+    alignItems: "center",
+    justifyContent: "center",
+  } as const;
   const card = {
     backgroundColor: c.surface1,
     borderWidth: 1,
@@ -1752,17 +1768,30 @@ function Sidebar({
         }}
       >
         {r.children.length ? (
-          button(folded ? "▸" : "▾", fold, false, "展開切替 " + r.name, locked)
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={"展開切替 " + r.name}
+            accessibilityState={{ expanded: !folded }}
+            disabled={locked}
+            onPress={fold}
+            style={{ ...rowControl, opacity: locked ? 0.65 : 1 }}
+          >
+            <Text style={{ ...label, fontSize: ink.small }}>{folded ? "▸" : "▾"}</Text>
+          </Pressable>
         ) : (
-          <View style={{ width: 19 }} />
+          <View style={{ width: rowControl.width }} />
         )}
-        {a &&
-          button(
-            selected.includes(r.key) ? "☑" : "□",
-            () => select(toggle(selected, r.key)),
-            selected.includes(r.key),
-            "選択 " + r.name,
-          )}
+        {a && (
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityLabel={"選択 " + r.name}
+            accessibilityState={{ checked: selected.includes(r.key) }}
+            onPress={() => select(toggle(selected, r.key))}
+            style={checkbox}
+          >
+            <Text style={label}>{selected.includes(r.key) ? "☑" : "□"}</Text>
+          </Pressable>
+        )}
         <Pressable
           accessibilityRole="button"
           style={{ flex: 1 }}
@@ -1922,9 +1951,9 @@ function Sidebar({
                 },
               );
           }}
-          style={smallButton}
+          style={rowControl}
         >
-          <Text style={{ ...label, fontWeight: "700" }}>⋯</Text>
+          <Text style={{ ...label, fontSize: ink.small, fontWeight: "700" }}>⋯</Text>
         </Pressable>
       </View>
     );

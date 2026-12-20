@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.23
+
+- Removed the extra button background and outline around session selection checkboxes, retaining the selection mark.
+- Reduced expand/collapse and ellipsis row controls to compact 16 px widths (20 px in large-text mode), preserving separate borders and the original actions.
+
 ## 0.1.0-alpha.22
 
 - Refreshed the plugin icon with an original navy, cyan, teal and violet branching-session mark. The 256×256 transparent PNG is optimized for small application-icon sizes.

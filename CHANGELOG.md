@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.24
+
+- Restored the understated context menu with hover highlighting and destructive-action text color, keeping the confirmation form visually distinct.
+- Restored color-coded status-filter labels using the theme state hues, adjusted for legibility against each button background.
+
 ## 0.1.0-alpha.23
 
 - Removed the extra button background and outline around session selection checkboxes, retaining the selection mark.

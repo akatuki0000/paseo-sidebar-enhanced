@@ -128,7 +128,28 @@ function controlColors(c: ControlColors) {
     });
     return "#" + channels.join("");
   };
+  const luminance = (hex: string) => {
+    if (!/^#[0-9a-f]{6}$/i.test(hex)) return NaN;
+    const channels = [1, 3, 5].map((start) => {
+      const value = parseInt(hex.slice(start, start + 2), 16) / 255;
+      return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    });
+    return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+  };
+  // Preserve each state hue, adjusting it toward theme text only as far as needed.
+  const stateText = (color: string, background: string) => {
+    const base = luminance(background);
+    if (!Number.isFinite(base) || !Number.isFinite(luminance(color))) return c.foreground;
+    for (let step = 0; step <= 10; step++) {
+      const candidate = blend(color, c.foreground, step / 10);
+      const value = luminance(candidate);
+      if ((Math.max(base, value) + 0.05) / (Math.min(base, value) + 0.05) >= 4.5)
+        return candidate;
+    }
+    return c.foreground;
+  };
   return {
+    stateText,
     button: blend(c.surface0, c.foreground, 0.16),
     field: blend(c.surface0, c.foreground, 0.08),
     selected: blend(c.surface0, c.accent, 0.25),
@@ -664,6 +685,7 @@ function Sidebar({
     tint: string,
     hintText = name,
     dim = false,
+    colored = false,
   ) => (
     <Pressable
       key={hintText}
@@ -678,14 +700,16 @@ function Sidebar({
         borderWidth: 1,
         borderColor: on ? tint : controls.border,
         backgroundColor: on ? controls.selected : controls.button,
-        opacity: dim && !on ? 0.75 : 1,
+        opacity: dim && !on && !colored ? 0.75 : 1,
       }}
     >
       <Text
         style={{
           fontSize: ink.tiny,
           fontWeight: "700",
-          color: c.foreground,
+          color: colored
+            ? controls.stateText(tint, on ? controls.selected : controls.button)
+            : c.foreground,
         }}
       >
         {name}
@@ -787,12 +811,9 @@ function Sidebar({
         paddingVertical: 7,
         borderRadius: 6,
         opacity: disabled ? 0.65 : 1,
-        borderWidth: 1,
-        borderColor: tone === "danger" ? c.statusDanger : controls.border,
-        marginVertical: 2,
         backgroundColor: (state as { hovered?: boolean }).hovered || on
           ? controls.selected
-          : controls.button,
+          : "transparent",
       })}
     >
       <Text
@@ -2033,6 +2054,7 @@ function Sidebar({
             stateColor(k),
             (k === "UNKNOWN" ? "?" : k) + " " + count,
             count === 0,
+            true,
           );
         })}
       </View>

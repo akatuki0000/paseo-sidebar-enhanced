@@ -1,8 +1,8 @@
-# Paseo Sidebar Enhanced
+# Devin Sidebar Enhanced for Paseo
 
 Paseo のサイドバーを、プロジェクト・フォルダ・親子セッションの階層表示に置き換えるプラグインです。
 
-Current release: **0.1.0-alpha.19**. Requires Paseo **>=0.21.6 <0.23.0**. Developed and tested primarily on Windows.
+Current release: **0.1.0-alpha.20**. Requires Paseo **>=0.21.6 <0.23.0**. Developed and tested primarily on Windows.
 
 ## Install / インストール
 
@@ -22,7 +22,7 @@ $cli = Join-Path $env:ProgramFiles 'Paseo\resources\bin\paseo.cmd'
 ```
 
 以下の更新・登録解除コマンドも同様に `& $cli` で実行できます。
-Settings → Sidebar → Sidebar view で Paseo Sidebar Enhanced を選択します。Safe Tabs と併用しないでください。
+Settings → Sidebar → Sidebar view で Devin Sidebar Enhanced for Paseo を選択します。Safe Tabs と併用しないでください。
 
 以前ディレクトリから導入した場合、同じ ID の Git 版を追加する前に旧版の登録解除が必要です。既存の設定を控え、Default ビューに戻してから `paseo plugin remove paseo-sidebar-enhanced` を実行し、上記の Git 版のインストールへ進んでください。登録解除では Paseo のホスト側プラグイン設定が削除されます。引き継ぎたい設定は解除前に控え、再設定してください。
 

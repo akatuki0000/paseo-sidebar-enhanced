@@ -1,4 +1,4 @@
-Paseo Sidebar Enhanced adds a compact hierarchical sidebar, session status indicators, safe tab hiding and session management for Paseo.
+Devin Sidebar Enhanced for Paseo adds a compact hierarchical sidebar, session status indicators, safe tab hiding and session management for Paseo.
 
 ## Features
 
@@ -12,7 +12,7 @@ Paseo Sidebar Enhanced adds a compact hierarchical sidebar, session status indic
 
 ## Setup
 
-Requires Paseo >=0.21.6 <0.23.0. Select Paseo Sidebar Enhanced in Settings → Sidebar → Sidebar view. Choose Default to return to the built-in view. Disable Safe Tabs when using this plugin.
+Requires Paseo >=0.21.6 <0.23.0. Select Devin Sidebar Enhanced for Paseo in Settings → Sidebar → Sidebar view. Choose Default to return to the built-in view. Disable Safe Tabs when using this plugin.
 
 ## Data and limitations
 

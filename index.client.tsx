@@ -3246,7 +3246,7 @@ function Sidebar({
     </View>
   );
 }
-// Settings → Plugins → Paseo Sidebar Enhanced. Same device settings as the sidebar's 表示設定 panel.
+// Settings → Plugins → Devin Sidebar Enhanced for Paseo. Same device settings as the sidebar's 表示設定 panel.
 function SettingsScreen({ theme }: PluginSurfaceProps) {
   const c = theme.colors;
   const settings = useSettings(prefs);
@@ -3366,7 +3366,7 @@ function SettingsScreen({ theme }: PluginSurfaceProps) {
   return (
     <ScrollView contentContainerStyle={{ padding: 24, maxWidth: 680 }}>
       <Text style={{ color: c.foreground, fontSize: 20, fontWeight: "700" }}>
-        Paseo Sidebar Enhanced
+        Devin Sidebar Enhanced for Paseo
       </Text>
       <Text
         style={{
@@ -3489,7 +3489,7 @@ export default function contribute(client: PluginClientContext) {
   )
     return client.addSidebarView({
       id: "sessions",
-      title: "Paseo Sidebar Enhanced",
+      title: "Devin Sidebar Enhanced for Paseo",
       Component: Sidebar,
     });
   const tabs = createTabs(client);
@@ -3635,7 +3635,7 @@ export default function contribute(client: PluginClientContext) {
                 color: c.accent,
               }}
             >
-              PASEO SIDEBAR ENHANCED
+              DEVIN SIDEBAR ENHANCED FOR PASEO
             </Text>
             <Text
               style={{
@@ -3715,7 +3715,7 @@ export default function contribute(client: PluginClientContext) {
     ),
     client.addSidebarView({
       id: "sessions",
-      title: "Paseo Sidebar Enhanced",
+      title: "Devin Sidebar Enhanced for Paseo",
       Component: Protected,
     }),
     tabs.install(),

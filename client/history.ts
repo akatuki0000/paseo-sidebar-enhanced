@@ -1,4 +1,6 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { getPaseoClient } from "@getpaseo/plugin/client";
+
+type PaseoApi = ReturnType<typeof getPaseoClient>;
 export type ConversationMessage = {
   role: "user" | "assistant";
   text: string;

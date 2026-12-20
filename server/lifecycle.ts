@@ -1,5 +1,8 @@
-import type { PaseoApi, PaseoAgent } from "@getpaseo/client";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { LifecycleRequest } from "../shared/lifecycle.ts";
+
+export type PaseoApi = PluginHandlerContext["paseo"];
+export type PaseoAgent = Awaited<ReturnType<PaseoApi["agents"]["list"]>>["entries"][number]["agent"];
 
 export async function listDirectory(api: PaseoApi) {
   const records = new Map<string, PaseoAgent>();

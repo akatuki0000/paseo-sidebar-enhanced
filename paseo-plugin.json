@@ -1,10 +1,10 @@
 {
   "id": "paseo-sidebar-enhanced",
-  "name": "Paseo Sidebar Enhanced",
+  "name": "Devin Sidebar Enhanced for Paseo",
   "requirements": {
     "paseo": ">=0.21.6 <0.23.0"
   },
-  "description": "Compact project and session tree for Paseo: live state indicators, search and filters, right-click session menu, safe tab hiding, child sessions, history export, and guarded archive and delete. Paseo's own orchestration is left untouched.",
+  "description": "Devin Desktop-focused project and session tree for Paseo with parent/child and folder sync, Devin usage quota, safe tab hiding, live state indicators, and guarded session management.",
   "icon": "assets/icon.png",
   "media": [
     "assets/screenshot-tree.png",
@@ -14,8 +14,8 @@
   ],
   "translations": {
     "ja": {
-      "name": "Paseo Sidebar Enhanced",
-      "description": "プロジェクト → 親子セッションをコンパクトな階層で一覧。状態を色付きインジケーターで確認し、検索・フィルタ・ピン・保護、安全なタブ非表示と再表示、Devin 子セッション・サブエージェント作成、履歴の保存、保管・復元まで一箇所で管理します。Paseo標準のオーケストレーションは変更しません。"
+      "name": "Devin Sidebar Enhanced for Paseo",
+      "description": "Devin Desktop のフォルダ・親子関係・使用状況を Paseo に反映するサイドバー。会話タブの非表示・再表示、状態インジケーター、検索・フィルタ、子セッション作成、履歴保存、アーカイブ・復元などを一箇所で管理します。"
     }
   }
 }

@@ -1,11 +1,10 @@
-import type { PaseoApi, PaseoAgent } from "@getpaseo/client";
 import { normalize } from "node:path";
 import { realpath } from "node:fs/promises";
 import type {
   NativeForkSource,
   NativeForkTarget,
 } from "../shared/native-fork.ts";
-import { listDirectory } from "./lifecycle.ts";
+import { listDirectory, type PaseoApi, type PaseoAgent } from "./lifecycle.ts";
 
 export const nativeIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
 export function encodeNativeId(id: string) {

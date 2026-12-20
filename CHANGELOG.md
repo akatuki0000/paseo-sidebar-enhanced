@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.20
+
+- Fixed Git-source installation on Paseo Desktop by deriving API types from the host SDK instead of directly importing the development-only client package. No dependency installation is required by the plugin at runtime.
+- Renamed the display name to Devin Sidebar Enhanced for Paseo to reflect its Devin Desktop integration. The plugin ID and Git source are retained for updates and settings continuity.
+
 ## 0.1.0-alpha.19 · 2026-12-20
 
 - Devin's quota in the sidebar footer "使用状況": the plugin registers a usage source (server.registerUsageSource, id devin-desktop) that reads the plan cache Devin Desktop keeps in its state database (key windsurf.reactSettings.cachedPlanInfoData:*): daily and weekly remaining %, their reset times, the plan name and the overage balance. Read-only, from a private copy (server/devin-usage.ts). It is as fresh as Devin Desktop's last refresh; no credentials are read or used. The usage panel's own Refresh re-reads the cache.

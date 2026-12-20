@@ -13,6 +13,15 @@ paseo plugin install git:akatuki0000/paseo-sidebar-enhanced
 paseo plugin ls paseo-sidebar-enhanced
 ```
 
+Windows の標準インストールで `paseo` が Desktop アプリを起動する場合は、同梱 CLI を直接呼び出します。
+
+```powershell
+$cli = Join-Path $env:ProgramFiles 'Paseo\resources\bin\paseo.cmd'
+& $cli plugin install git:akatuki0000/paseo-sidebar-enhanced
+& $cli plugin ls paseo-sidebar-enhanced
+```
+
+以下の更新・登録解除コマンドも同様に `& $cli` で実行できます。
 Settings → Sidebar → Sidebar view で Paseo Sidebar Enhanced を選択します。Safe Tabs と併用しないでください。
 
 以前ディレクトリから導入した場合、同じ ID の Git 版を追加する前に旧版の登録解除が必要です。既存の設定を控え、Default ビューに戻してから `paseo plugin remove paseo-sidebar-enhanced` を実行し、上記の Git 版のインストールへ進んでください。登録解除では Paseo のホスト側プラグイン設定が削除されます。引き継ぎたい設定は解除前に控え、再設定してください。

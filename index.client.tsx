@@ -153,6 +153,8 @@ function controlColors(c: ControlColors) {
     button: blend(c.surface0, c.foreground, 0.16),
     field: blend(c.surface0, c.foreground, 0.08),
     selected: blend(c.surface0, c.accent, 0.25),
+    folder: blend(blend(c.surface0, c.foreground, 0.10), c.accent, 0.30),
+    panel: blend(blend(c.surface0, c.foreground, 0.10), c.accent, 0.20),
     border: c.foregroundMuted,
   };
 }
@@ -568,6 +570,11 @@ function Sidebar({
   const label = { color: c.foreground, fontSize: ink.body };
   const hint = { color: c.foregroundMuted, fontSize: ink.small };
   const controls = controlColors(c);
+  const panelHint = {
+    ...hint,
+    color: controls.stateText(c.foregroundMuted, controls.panel),
+  };
+  const panelWarning = controls.stateText(c.statusWarning, controls.panel);
   const field = {
     backgroundColor: controls.field,
     borderWidth: 1.5,
@@ -1080,10 +1087,22 @@ function Sidebar({
     } finally {
       for (const entry of batch.slice(completedCount))
         results.push(entry.plan.title + " · 未完了");
-      setBatchOutput(results);
+      const allCompleted = completedCount === batch.length;
+      setBatchOutput(allCompleted ? [] : results);
       setBatch([]);
+      setBatchText("");
       setBusy(false);
       operationRef.current = false;
+      if (allCompleted) {
+        select([]);
+        choiceAnchor.current = null;
+        preview(false);
+        closeMenu();
+        report(
+          `${batch[0].request.operation === "archive" ? "一括アーカイブ" : "一括完全削除"}が完了しました（${completedCount}件）`,
+          true,
+        );
+      }
       if (archiveVisible) void loadArchived();
     }
   }
@@ -1766,6 +1785,7 @@ function Sidebar({
       state = a?.state,
       pin = s.pins.includes(r.key),
       folded = closed.has(r.key);
+    const isFolder = !a && r.key.startsWith('["folder",');
     // "Running / total" of everything below the row, like a sub-agent counter.
     // Session rows count only real sub-agents (Devin child sessions are plain hierarchy);
     // group rows count everything below them.
@@ -1817,10 +1837,15 @@ function Sidebar({
           marginVertical: 1,
           paddingLeft: Math.min(60, r.depth * s.indent) + 3,
           borderLeftWidth: 3,
-          borderLeftColor: r.key === current ? c.accent : "transparent",
+          borderLeftColor: r.key === current || isFolder ? c.accent : "transparent",
           borderRadius: 6,
-          backgroundColor:
-            r.key === current ? c.surface2 : a ? "transparent" : c.surface1,
+          backgroundColor: isFolder
+            ? controls.folder
+            : r.key === current
+              ? c.surface2
+              : a
+                ? "transparent"
+                : c.surface1,
         }}
       >
         {r.children.length ? (
@@ -2516,7 +2541,7 @@ function Sidebar({
       )}
       {d && !review && menuPage !== "menu" && (
         <View
-          nativeID={menuPage === "rename" ? "sbe-rename" : undefined}
+          nativeID={menuPage === "rename" ? "sbe-rename" : "sbe-operation-page"}
           onLayout={
             menuPage === "rename"
               ? (event) => {
@@ -2527,6 +2552,7 @@ function Sidebar({
           }
           style={{
             ...card,
+            borderColor: controls.border,
             borderTopWidth: 3,
             borderTopColor: c.accent,
             // Pages (details, new session, summary) float over the list at full size
@@ -2541,7 +2567,7 @@ function Sidebar({
               menuPage === "rename"
                 ? Math.max(0, rootSize.h - 8)
                 : Math.max(220, rootSize.h - 8),
-            backgroundColor: c.surface1,
+            backgroundColor: controls.panel,
             shadowColor: "#000",
             shadowOpacity: 0.35,
             shadowRadius: 12,
@@ -2566,7 +2592,7 @@ function Sidebar({
             </View>
             {menuPage === "folder" && d.item && (
               <>
-                <Text style={hint}>
+                <Text style={panelHint}>
                   {targetsOf(d).length > 1
                     ? "選択中の" + targetsOf(d).length + "件を"
                     : "このセッションを"}
@@ -2617,7 +2643,7 @@ function Sidebar({
             )}
             {menuPage === "parent" && d.item && (
               <>
-                <Text style={hint}>
+                <Text style={panelHint}>
                   階層表示の親にするセッションを選びます（Devin
                   の分岐元など）。同じ Host のセッションのみ。
                 </Text>
@@ -2678,7 +2704,7 @@ function Sidebar({
                 />
                 {!d.item && (
                   <>
-                    <Text style={{ ...hint, marginTop: 6 }}>グループ名</Text>
+                    <Text style={{ ...panelHint, marginTop: 6 }}>グループ名</Text>
                     <TextInput
                       accessibilityLabel="グループ名"
                       placeholder="グループ名（空でなし）"
@@ -2694,7 +2720,7 @@ function Sidebar({
                   {button("保存", () => commitRename(d), true)}
                   {button("キャンセル", () => closeMenu())}
                 </View>
-                <Text style={hint}>
+                <Text style={panelHint}>
                   空にすると元の名前に戻ります（この端末の表示のみ）。
                 </Text>
               </>
@@ -2723,7 +2749,7 @@ function Sidebar({
                         ...field,
                       }}
                     />
-                    <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+                    <Text style={{ color: panelHint.color, fontSize: 12 }}>
                       取得したユーザー・アシスタントの本文を端末内で検索します。
                     </Text>
                     {bodyQuery.trim() &&
@@ -2789,7 +2815,7 @@ function Sidebar({
                     <View key={name} style={{ marginBottom: 5 }}>
                       <Text
                         style={{
-                          color: c.foregroundMuted,
+                          color: panelHint.color,
                           fontSize: ink.small,
                         }}
                       >
@@ -2801,7 +2827,7 @@ function Sidebar({
                     </View>
                   ))}
                 {!!d.warning && (
-                  <Text style={{ color: c.statusWarning }}>{d.warning}</Text>
+                  <Text style={{ color: panelWarning }}>{d.warning}</Text>
                 )}
                 {d.links.map((l) =>
                   button("↗ " + l.name, () => open(l), false, l.key),
@@ -2894,7 +2920,7 @@ function Sidebar({
                     )}
                     {forkPlan && (
                       <>
-                        <Text style={{ color: c.statusWarning, fontSize: 12 }}>
+                        <Text style={{ color: panelWarning, fontSize: 12 }}>
                           新規Devinセッションを同じWorkspaceのサブエージェントとして取り込みます。Provider
                           の再開処理が実行されます。確認は60秒有効です。
                         </Text>
@@ -2951,12 +2977,12 @@ function Sidebar({
                       : "親: "}
                   {plan.parent.title}
                 </Text>
-                <Text style={hint}>
+                <Text style={panelHint}>
                   {plan.parent.projectName ?? plan.parent.project} ·{" "}
                   {plan.parent.branch ?? plan.parent.workspace}
                 </Text>
                 {!!plan.parent.cwd && (
-                  <Text selectable style={hint}>
+                  <Text selectable style={panelHint}>
                     フォルダ: {plan.parent.cwd}
                   </Text>
                 )}
@@ -2978,7 +3004,7 @@ function Sidebar({
                     </View>
                     {caption("Model")}
                     {!choices ? (
-                      <Text style={hint}>読み込み中…</Text>
+                      <Text style={panelHint}>読み込み中…</Text>
                     ) : (
                       <ScrollView style={{ maxHeight: 110 }}>
                         <View style={{ ...line, flexWrap: "wrap" }}>
@@ -2994,7 +3020,7 @@ function Sidebar({
                       </ScrollView>
                     )}
                     {!!choices?.note && (
-                      <Text style={{ ...hint, color: c.statusWarning }}>
+                      <Text style={{ ...panelHint, color: panelWarning }}>
                         {choices.note}
                       </Text>
                     )}
@@ -3043,7 +3069,7 @@ function Sidebar({
                     </Text>
                   </>
                 )}
-                <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+                <Text style={{ color: panelHint.color, fontSize: 12 }}>
                   {plan.devinChild
                     ? "親の要約を引き継ぐ新しいセッションを作ります（Devin の「新しい子セッション」と同じ形式）。サブエージェントではなく、ツリーでは親の下に並びます。"
                     : plan.independent
@@ -3053,7 +3079,7 @@ function Sidebar({
                 {plan.devinChild && (
                   <>
                     {caption("親の要約")}
-                    <Text style={hint}>
+                    <Text style={panelHint}>
                       ページを開くと自動で作成します（「親の要約を作成」で作り直し）。Devin 標準と同じ方式で、親の会話を読み取り、要約専用の別セッションで要約します（親には何も送りません。要約1回分のモデル利用が発生し、数十秒かかります）。自分で書いても、空のままでも作成できます。
                     </Text>
                     <View style={line}>
@@ -3066,7 +3092,7 @@ function Sidebar({
                         "primary",
                       )}
                       {!!devinSummary && (
-                        <Text style={hint}>{devinSummary.length} 文字</Text>
+                        <Text style={panelHint}>{devinSummary.length} 文字</Text>
                       )}
                     </View>
                     <TextInput
@@ -3140,7 +3166,7 @@ function Sidebar({
             )}
             {(menuPage === "delete" || menuPage === "archive") && (
               <>
-                <Text style={{ color: c.statusWarning, fontWeight: "600" }}>
+                <Text style={{ color: panelWarning, fontWeight: "600" }}>
                   {lifecyclePlan
                     ? "操作確認"
                     : busy
@@ -3219,7 +3245,7 @@ function Sidebar({
                         {n}
                       </Text>
                     ))}
-                    <Text style={{ color: c.statusWarning, fontSize: 12 }}>
+                    <Text style={{ color: panelWarning, fontSize: 12 }}>
                       対象1件。ほかの端末で同時に操作しないでください。完全削除は必要な記録を保存済みの場合のみ。確認は30秒有効です。
                     </Text>
                     <TextInput

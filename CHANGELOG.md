@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.27
+
+- Successful batch archive and permanent deletion now clear the selection, return to the session tree, and show a completion message; interrupted operations retain their review and results.
+- Folder rows use a distinct theme-tinted background and left boundary. Operation pages launched from context menus use a contrasting, theme-tinted surface, with adjusted secondary text colors and visible input fields.
+
 ## 0.1.0-alpha.26
 
 - The name editor opens adjacent to the selected session or group, below the row when space permits and above it near the bottom. The editor stays within the sidebar and preserves keyboard focus, Enter to save and Escape to cancel.

@@ -34,6 +34,10 @@ assert(tree(e[2].agents).nodes.every((n) => n.warning));
 assert.equal(tree(e[3].agents).roots[0].counts.RUN, 1);
 const conflict = tree([agents[0], { ...agents[0], archived: true }]);
 assert.equal(conflict.nodes[0].item.state, "UNKNOWN");
+const orphan = { ...agents[0], parent: "deleted-parent" };
+assert.equal(tree([orphan]).nodes[0].warning, "親不明");
+assert.equal(tree([{ ...orphan, warning: "所属不明・競合" }]).nodes[0].warning, "所属不明・競合");
+assert.equal(tree([orphan, { ...orphan, archived: true }]).nodes[0].warning, "重複・競合");
 const [a, b] = agents,
   child = { ...b, workspace: "different" },
   grand = {

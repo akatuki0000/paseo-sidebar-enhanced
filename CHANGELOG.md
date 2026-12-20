@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.25
+
+- Fixed left-click opening for surviving sub-agents whose parent is missing. The hierarchy warning remains visible; the existing child conversation opens normally.
+- Preserved conflict and unknown-membership warnings when the parent is also missing, so unresolved session identities remain guarded.
+
 ## 0.1.0-alpha.24
 
 - Restored the understated context menu with hover highlighting and destructive-action text color, keeping the confirmation form visually distinct.

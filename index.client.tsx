@@ -868,7 +868,8 @@ function Sidebar({
     if (
       ref &&
       r.item &&
-      !r.warning &&
+      // A missing parent affects tree placement, not the child's existing conversation.
+      (!r.warning || r.warning === "親不明") &&
       !r.item.helper &&
       online.has(r.item.host)
     ) {

@@ -2,7 +2,7 @@
 
 Paseo のサイドバーを、プロジェクト・フォルダ・親子セッションの階層表示に置き換えるプラグインです。
 
-Current release: **0.1.0-alpha.24**. Requires Paseo **>=0.21.6 <0.23.0**. Developed and tested primarily on Windows.
+Current release: **0.1.0-alpha.25**. Requires Paseo **>=0.21.6 <0.23.0**. Developed and tested primarily on Windows.
 
 ## Install / インストール
 

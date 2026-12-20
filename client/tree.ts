@@ -130,7 +130,7 @@ export function tree(
       ) {
         // A parent in the other (live / archived) list is a normal state, not a warning.
         const elsewhere = !!up && up !== n && up.item?.host === a.host;
-        if (!chosen && !elsewhere) n.warning = "親不明";
+        if (!chosen && !elsewhere) n.warning ??= "親不明";
       } else n.parent = up;
     }
   }

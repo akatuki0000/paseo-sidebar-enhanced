@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-alpha.22
+
+- Refreshed the plugin icon with an original navy, cyan, teal and violet branching-session mark. The 256×256 transparent PNG is optimized for small application-icon sizes.
+
 ## 0.1.0-alpha.21
 
 - Unified plugin button, menu, checkbox, settings switch and input field appearance with distinct theme-adaptive surfaces and visible borders; improved text contrast in light and dark themes.

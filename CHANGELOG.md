@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.21
+
+- Unified plugin button, menu, checkbox, settings switch and input field appearance with distinct theme-adaptive surfaces and visible borders; improved text contrast in light and dark themes.
+- Added a labeled, bordered DELETE / ARCHIVE input and distinct destructive action buttons in the batch review.
+- Verified actual batch deletion and control boundaries in isolated light and dark Paseo web UI sessions.
+
 ## 0.1.0-alpha.20
 
 - Fixed Git-source installation on Paseo Desktop by deriving API types from the host SDK instead of directly importing the development-only client package. No dependency installation is required by the plugin at runtime.

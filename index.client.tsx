@@ -114,6 +114,28 @@ class BlockedError extends Error {
 }
 const toggle = (list: string[], id: string) =>
   list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+type ControlColors = PluginSurfaceProps["theme"]["colors"];
+
+function controlColors(c: ControlColors) {
+  // Blend solid colors so controls remain distinct on surface0, surface1 and surface2.
+  const blend = (base: string, ink: string, amount: number) => {
+    if (!/^#[0-9a-f]{6}$/i.test(base) || !/^#[0-9a-f]{6}$/i.test(ink))
+      return c.surface2;
+    const channels = [1, 3, 5].map((start) => {
+      const from = parseInt(base.slice(start, start + 2), 16);
+      const to = parseInt(ink.slice(start, start + 2), 16);
+      return Math.round(from + (to - from) * amount).toString(16).padStart(2, "0");
+    });
+    return "#" + channels.join("");
+  };
+  return {
+    button: blend(c.surface0, c.foreground, 0.16),
+    field: blend(c.surface0, c.foreground, 0.08),
+    selected: blend(c.surface0, c.accent, 0.25),
+    border: c.foregroundMuted,
+  };
+}
+
 function Sidebar({
   theme: { colors: c },
   navigation,
@@ -524,14 +546,23 @@ function Sidebar({
   };
   const label = { color: c.foreground, fontSize: ink.body };
   const hint = { color: c.foregroundMuted, fontSize: ink.small };
-  // Text boxes must stand out from the card they sit on.
+  const controls = controlColors(c);
   const field = {
-    backgroundColor: c.surface0,
+    backgroundColor: controls.field,
     borderWidth: 1.5,
-    borderColor: c.accent,
+    borderColor: controls.border,
     borderRadius: 6,
     paddingHorizontal: 8,
     paddingVertical: 6,
+  } as const;
+  const smallButton = {
+    backgroundColor: controls.button,
+    borderWidth: 1,
+    borderColor: controls.border,
+    borderRadius: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    marginHorizontal: 1,
   } as const;
   const card = {
     backgroundColor: c.surface1,
@@ -566,7 +597,6 @@ function Sidebar({
     disabled = false,
     tone: "chip" | "danger" | "primary" = "chip",
   ) => {
-    // Glyph-only controls (▸ ☑ ⋯ × …) stay borderless so rows remain calm.
     const glyph = [...name].length <= 2;
     const danger = tone === "danger";
     const primary = tone === "primary";
@@ -578,19 +608,19 @@ function Sidebar({
         disabled={disabled}
         onPress={action}
         style={{
-          paddingHorizontal: glyph ? 5 : 9,
-          paddingVertical: glyph ? 4 : 5,
-          margin: glyph ? 0 : 2,
-          opacity: disabled ? 0.45 : 1,
-          backgroundColor: primary ? c.accent : on ? c.surface2 : "transparent",
-          borderWidth: glyph ? 0 : 1,
+          paddingHorizontal: glyph ? 4 : 9,
+          paddingVertical: glyph ? 2 : 5,
+          margin: glyph ? 1 : 2,
+          opacity: disabled ? 0.65 : 1,
+          backgroundColor: primary ? c.accent : on ? controls.selected : controls.button,
+          borderWidth: 1,
           borderColor: primary
             ? c.accent
             : danger
               ? c.statusDanger
               : on
                 ? c.accent
-                : c.surface2,
+                : controls.border,
           borderRadius: 6,
         }}
       >
@@ -599,12 +629,10 @@ function Sidebar({
             ...label,
             fontWeight: on || primary ? "700" : "500",
             color: primary
-              ? "#ffffff"
+              ? c.accentForeground ?? c.surface0
               : danger
                 ? c.statusDanger
-                : on
-                  ? c.accent
-                  : c.foreground,
+                : c.foreground,
           }}
         >
           {name}
@@ -612,10 +640,7 @@ function Sidebar({
       </Pressable>
     );
   };
-  // Compact tinted chip for filters and tools. `tint` is a theme colour; alpha is
-  // only appended to #rrggbb values, otherwise the neutral surface is used.
-  const tinted = (color: string, alpha: string) =>
-    /^#[0-9a-fA-F]{6}$/.test(color) ? color + alpha : c.surface2;
+  // Compact status and tool buttons share the neutral control surface.
   const chip = (
     name: string,
     action: () => void,
@@ -635,16 +660,16 @@ function Sidebar({
         margin: 2,
         borderRadius: 10,
         borderWidth: 1,
-        borderColor: on ? tint : tinted(tint, "55"),
-        backgroundColor: on ? tint : tinted(tint, "24"),
-        opacity: dim && !on ? 0.5 : 1,
+        borderColor: on ? tint : controls.border,
+        backgroundColor: on ? controls.selected : controls.button,
+        opacity: dim && !on ? 0.75 : 1,
       }}
     >
       <Text
         style={{
           fontSize: ink.tiny,
           fontWeight: "700",
-          color: on ? c.surface0 : tint,
+          color: c.foreground,
         }}
       >
         {name}
@@ -745,10 +770,13 @@ function Sidebar({
         paddingHorizontal: 12,
         paddingVertical: 7,
         borderRadius: 6,
-        opacity: disabled ? 0.4 : 1,
-        backgroundColor: (state as { hovered?: boolean }).hovered
-          ? c.surface2
-          : "transparent",
+        opacity: disabled ? 0.65 : 1,
+        borderWidth: 1,
+        borderColor: tone === "danger" ? c.statusDanger : controls.border,
+        marginVertical: 2,
+        backgroundColor: (state as { hovered?: boolean }).hovered || on
+          ? controls.selected
+          : controls.button,
       })}
     >
       <Text
@@ -756,7 +784,7 @@ function Sidebar({
           fontSize: ink.body,
           fontWeight: on ? "700" : "400",
           color:
-            tone === "danger" ? c.statusDanger : on ? c.accent : c.foreground,
+            tone === "danger" ? c.statusDanger : c.foreground,
         }}
       >
         {name}
@@ -1732,7 +1760,7 @@ function Sidebar({
           button(
             selected.includes(r.key) ? "☑" : "□",
             () => select(toggle(selected, r.key)),
-            false,
+            selected.includes(r.key),
             "選択 " + r.name,
           )}
         <Pressable
@@ -1872,9 +1900,9 @@ function Sidebar({
               if (operationRef.current) return;
               startNative(r);
             }}
-            style={{ paddingHorizontal: 6, paddingVertical: 4 }}
+            style={smallButton}
           >
-            <Text style={{ ...label, fontWeight: "700", color: c.accent }}>
+            <Text style={{ ...label, fontWeight: "700" }}>
               ＋
             </Text>
           </Pressable>
@@ -1894,7 +1922,7 @@ function Sidebar({
                 },
               );
           }}
-          style={{ paddingHorizontal: 6, paddingVertical: 4 }}
+          style={smallButton}
         >
           <Text style={{ ...label, fontWeight: "700" }}>⋯</Text>
         </Pressable>
@@ -1941,12 +1969,9 @@ function Sidebar({
           onChangeText={find}
           style={{
             ...label,
+            ...field,
             flex: 1,
             height: 34,
-            backgroundColor: c.surface1,
-            borderWidth: 1,
-            borderColor: c.surface2,
-            borderRadius: 8,
             paddingHorizontal: 10,
           }}
         />
@@ -2047,9 +2072,10 @@ function Sidebar({
           <TextInput
             accessibilityLabel="横断本文検索"
             placeholder="選択または表示中の最大10件"
+            placeholderTextColor={c.foregroundMuted}
             value={globalQuery}
             onChangeText={setGlobalQuery}
-            style={label}
+            style={{ ...label, ...field }}
           />
           {button(
             "検索実行",
@@ -2061,6 +2087,8 @@ function Sidebar({
           {globalMatches.map((m) => (
             <Pressable
               key={m.key}
+              accessibilityRole="button"
+              style={{ ...smallButton, padding: 6, marginVertical: 2 }}
               onPress={() => {
                 const row = rows.get(m.key);
                 if (row) open(row);
@@ -2592,6 +2620,7 @@ function Sidebar({
                     <TextInput
                       accessibilityLabel="会話本文検索"
                       placeholder="メッセージを検索"
+                      placeholderTextColor={c.foregroundMuted}
                       value={bodyQuery}
                       onChangeText={setBodyQuery}
                       style={{
@@ -3101,6 +3130,7 @@ function Sidebar({
                     <TextInput
                       accessibilityLabel="操作確認文字"
                       placeholder={lifecyclePlan.request.operation.toUpperCase()}
+                      placeholderTextColor={c.foregroundMuted}
                       value={confirmation}
                       onChangeText={setConfirmation}
                       editable={!busy}
@@ -3138,7 +3168,7 @@ function Sidebar({
       {review && (
         <View style={{ padding: 6, backgroundColor: c.surface1 }}>
           <Text style={label}>一括操作（最大10件、表示中の選択のみ）</Text>
-          <View style={line}>
+          <View style={{ ...line, flexWrap: "wrap" }}>
             {button(
               "一括アーカイブ",
               () => void prepareBatch("archive"),
@@ -3152,6 +3182,7 @@ function Sidebar({
               false,
               "一括完全削除",
               busy,
+              "danger",
             )}
           </View>
           {batch.map((x) => (
@@ -3161,12 +3192,18 @@ function Sidebar({
           ))}
           {!!batch.length && (
             <>
+              <Text style={{ ...label, marginTop: 6, fontWeight: "600" }}>
+                確認文字 {batch[0].request.operation.toUpperCase()} を入力
+              </Text>
               <TextInput
                 accessibilityLabel="一括確認文字"
                 placeholder={batch[0].request.operation.toUpperCase()}
+                placeholderTextColor={c.foregroundMuted}
                 value={batchText}
                 onChangeText={setBatchText}
-                style={label}
+                editable={!busy}
+                autoCapitalize="characters"
+                style={{ ...label, ...field, marginVertical: 4, minHeight: 36 }}
               />
               {button(
                 "一括実行",
@@ -3174,6 +3211,7 @@ function Sidebar({
                 false,
                 "一括実行",
                 busy || batchText !== batch[0].request.operation.toUpperCase(),
+                batch[0].request.operation === "delete" ? "danger" : "primary",
               )}
             </>
           )}
@@ -3249,6 +3287,7 @@ function Sidebar({
 // Settings → Plugins → Devin Sidebar Enhanced for Paseo. Same device settings as the sidebar's 表示設定 panel.
 function SettingsScreen({ theme }: PluginSurfaceProps) {
   const c = theme.colors;
+  const controls = controlColors(c);
   const settings = useSettings(prefs);
   const ready = settings.status === "ready";
   const s = ready ? settings.values : schema.parse({});
@@ -3298,10 +3337,12 @@ function SettingsScreen({ theme }: PluginSurfaceProps) {
           width: 44,
           height: 26,
           borderRadius: 13,
-          padding: 3,
+          padding: 2,
           justifyContent: "center",
-          backgroundColor: on ? c.accent : c.surface2,
-          opacity: ready ? 1 : 0.5,
+          backgroundColor: on ? c.accent : controls.button,
+          borderWidth: 1,
+          borderColor: on ? c.accent : controls.border,
+          opacity: ready ? 1 : 0.65,
         }}
       >
         <View
@@ -3355,7 +3396,9 @@ function SettingsScreen({ theme }: PluginSurfaceProps) {
         height: 30,
         borderRadius: 8,
         borderWidth: 1,
-        borderColor: c.surface2,
+        borderColor: controls.border,
+        backgroundColor: controls.button,
+        opacity: ready ? 1 : 0.65,
         alignItems: "center",
         justifyContent: "center",
       }}
@@ -3588,6 +3631,7 @@ export default function contribute(client: PluginClientContext) {
                 alignSelf: "flex-start",
                 borderWidth: 1,
                 borderColor: theme.colors.accent,
+                backgroundColor: controlColors(theme.colors).button,
                 borderRadius: 8,
                 paddingHorizontal: 14,
                 paddingVertical: 8,
@@ -3595,7 +3639,7 @@ export default function contribute(client: PluginClientContext) {
             >
               <Text
                 style={{
-                  color: theme.colors.accent,
+                  color: theme.colors.foreground,
                   fontSize: 14,
                   fontWeight: "700",
                 }}
@@ -3676,9 +3720,9 @@ export default function contribute(client: PluginClientContext) {
                       layout.focus(item.id);
                   }}
                   style={{
-                    backgroundColor: c.surface1,
+                    backgroundColor: controlColors(c).button,
                     borderWidth: 1,
-                    borderColor: c.surface2,
+                    borderColor: controlColors(c).border,
                     borderLeftWidth: 3,
                     borderLeftColor: c.accent,
                     borderRadius: 8,

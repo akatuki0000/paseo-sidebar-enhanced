@@ -305,3 +305,20 @@ import { usageFromPlan } from "../server/devin-usage.ts";
     console.log("PASS sub-agent counters exclude Devin child sessions");
   }
 }
+{
+  const { devinSessionIdOf, encodeNativeId } = await import("../server/native-fork.ts");
+  const mk = (provider, persistence) => ({ provider, persistence });
+  const slug = "sample-slug";
+  // nativeHandle present
+  assert.equal(devinSessionIdOf(mk("devin-acp", { provider: "devin-acp", sessionId: slug, nativeHandle: slug })), slug);
+  // older agent: no nativeHandle, plain sessionId is the Devin slug
+  assert.equal(devinSessionIdOf(mk("devin-acp", { provider: "devin-acp", sessionId: "legacy-slug" })), "legacy-slug");
+  // plugin-wrapped sessionId
+  assert.equal(devinSessionIdOf(mk("devin-acp", { provider: "devin-acp", sessionId: encodeNativeId("wrapped-slug") })), "wrapped-slug");
+  // not Devin, no persistence, or garbage
+  assert.equal(devinSessionIdOf(mk("claude", { provider: "claude", sessionId: slug })), null);
+  assert.equal(devinSessionIdOf(mk("devin-acp", undefined)), null);
+  assert.equal(devinSessionIdOf(mk("devin-acp", { provider: "devin-acp", sessionId: "bad id!" })), null);
+  assert.equal(devinSessionIdOf(mk("devin-acp", { provider: "devin-acp", sessionId: "plugin:{bad" })), null);
+  console.log("PASS Devin session id from every stored form");
+}

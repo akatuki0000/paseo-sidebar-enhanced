@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-alpha.30
+
+- Fixed "親の Devin セッションIDを特定できません" when creating a Devin child session or reading Devin classification. Older Devin agents have no `nativeHandle` and store the plain Devin session name as `persistence.sessionId`; only the handle and the plugin-wrapped form were recognized. A new `devinSessionIdOf` accepts all three forms and is used by both the summary handler and the Devin annotation lookup. Unit test added; nothing different is sent to Devin.
+
 ## 0.1.0-alpha.29
 
 - Session rename now updates the Paseo agent title through the verified host CLI, so the session tree and existing chat tab show the same name. Saving a legacy device-only alias applies it to the host title and clears the alias after confirmation. Group display names remain device-local.

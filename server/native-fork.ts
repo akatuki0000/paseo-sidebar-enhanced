@@ -33,6 +33,26 @@ export function nativeIdOf(a: PaseoAgent): string | null {
     return null;
   }
 }
+// Devin session id of a devin-acp agent, whichever way Paseo stored it: the
+// nativeHandle, the plugin-wrapped sessionId, or (older agents without a
+// nativeHandle) the plain sessionId, which is the Devin slug itself.
+const plainSlug = /^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/;
+export function devinSessionIdOf(a: PaseoAgent): string | null {
+  if (a.provider !== "devin-acp") return null;
+  const handle = a.persistence?.nativeHandle;
+  if (typeof handle === "string" && nativeIdPattern.test(handle)) return handle;
+  const wrapped = nativeIdOf(a);
+  if (wrapped) return wrapped;
+  const sid = a.persistence?.sessionId;
+  if (
+    a.persistence?.provider === "devin-acp" &&
+    typeof sid === "string" &&
+    !sid.startsWith("plugin:") &&
+    plainSlug.test(sid)
+  )
+    return sid;
+  return null;
+}
 const norm = (p: string) =>
   process.platform === "win32" ? normalize(p).toLowerCase() : normalize(p);
 export async function checkForkSource(api: PaseoApi, input: NativeForkSource) {

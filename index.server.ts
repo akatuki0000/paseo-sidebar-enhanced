@@ -8,8 +8,8 @@ import {
   checkForkSource,
   checkForkTarget,
   encodeNativeId,
+  devinSessionIdOf,
   nativeIdOf,
-  nativeIdPattern,
   verifySharedContext,
 } from "./server/native-fork.ts";
 import { listDirectory } from "./server/lifecycle.ts";
@@ -176,11 +176,7 @@ export default function contribute(server: PluginServerContext) {
           try {
             const a = (await paseo.agents.ref(id).refresh())?.agent;
             if (!a || a.provider !== "devin-acp") return;
-            const handle = a.persistence?.nativeHandle;
-            const native =
-              typeof handle === "string" && nativeIdPattern.test(handle)
-                ? handle
-                : nativeIdOf(a);
+            const native = devinSessionIdOf(a);
             if (native) natives[id] = native;
           } catch {
             // An agent that cannot be read simply gets no Devin classification.
@@ -204,11 +200,7 @@ export default function contribute(server: PluginServerContext) {
           a.status +
           "）。完了を待ってから実行してください",
       );
-    const handle = a.persistence?.nativeHandle;
-    const native =
-      typeof handle === "string" && nativeIdPattern.test(handle)
-        ? handle
-        : nativeIdOf(a);
+    const native = devinSessionIdOf(a);
     if (!native) throw Error("親の Devin セッションIDを特定できません");
     // The parent receives no prompt: its transcript is read with session/load and
     // summarized by a separate summarizer session, as Devin Desktop does.
@@ -350,7 +342,15 @@ export default function contribute(server: PluginServerContext) {
     const cli = await officialCli(home, input.host);
     const result = await execCommand(
       cli,
-      ["agent", "update", input.id, "--name=" + input.name, "--home", home, "--json"],
+      [
+        "agent",
+        "update",
+        input.id,
+        "--name=" + input.name,
+        "--home",
+        home,
+        "--json",
+      ],
       { timeout: 15000, maxBuffer: 65536, cwd: home },
     );
     const parsed = JSON.parse(result.stdout);

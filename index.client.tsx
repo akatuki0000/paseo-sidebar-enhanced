@@ -1,0 +1,3726 @@
+import { copyText } from "@getpaseo/plugin/client/ui";
+import {
+  prepareNativeFork,
+  previewNativeFork,
+  executeNativeFork,
+  type NativeForkSource,
+  type NativeForkTarget,
+} from "./shared/native-fork.ts";
+import { protection, protectionHost } from "./shared/protection.ts";
+import { childCreated } from "./shared/children.ts";
+import {
+  readConversation,
+  exportText,
+  downloadText,
+} from "./client/history.ts";
+import {
+  previewLifecycle,
+  executeLifecycle,
+  type LifecyclePlan,
+  type LifecycleRequest,
+} from "./shared/lifecycle.ts";
+import {
+  prepareChild,
+  createChild,
+  type ChildPlan,
+} from "./client/operations.ts";
+import { preview as checkSelection } from "./client/policy.ts";
+import { createTabs, type Tabs } from "./client/tabs.ts";
+import React, {
+  useMemo,
+  useState,
+  useLayoutEffect,
+  useEffect,
+  useSyncExternalStore,
+} from "react";
+import {
+  Text,
+  View,
+  FlatList,
+  Pressable,
+  TextInput,
+  ScrollView,
+} from "react-native";
+import { defineSettings } from "@getpaseo/plugin";
+import { z } from "zod";
+import {
+  getPaseoClient,
+  useRpc,
+  useSubscription,
+  useWorkspaceLayout,
+  useActionScope,
+  useAgents,
+  useWorkspaces,
+  useProjects,
+  useHosts,
+  useSettings,
+  type PluginSidebarViewProps,
+  type PluginSurfaceProps,
+  type PluginClientContext,
+} from "@getpaseo/plugin/client";
+import { tree, key, flatten, type Row } from "./client/tree.ts";
+import { devinAnnotations, summarizeParent } from "./shared/devin.ts";
+import { agentGroup, workspaceGroup, adapt } from "./client/adapter.ts";
+const schema = z.object({
+  pins: z.array(z.string()).default([]),
+  closed: z.array(z.string()).default([]),
+  locks: z.array(z.string()).default([]),
+  workspace: z.boolean().default(false),
+  large: z.boolean().default(false),
+  autoOpen: z.boolean().default(false),
+  badges: z.boolean().default(false),
+  showStateText: z.boolean().default(true),
+  syncTabOrder: z.boolean().default(false),
+  byActivity: z.boolean().default(true),
+  indent: z.number().min(8).max(24).default(12),
+  aliases: z.record(z.string(), z.string()).default({}),
+  groups: z.record(z.string(), z.string()).default({}),
+  order: z.array(z.string()).default([]),
+  folders: z.record(z.string(), z.string()).default({}),
+  parents: z.record(z.string(), z.string()).default({}),
+});
+const prefs = defineSettings({
+  id: "tree",
+  scope: "device",
+  version: 1,
+  schema,
+});
+const visibility = defineSettings({
+  id: "visibility",
+  scope: "device",
+  version: 1,
+  schema: z.object({
+    entries: z
+      .array(
+        z.object({
+          host: z.string(),
+          agent: z.string(),
+          workspace: z.string(),
+          tab: z.string(),
+          pane: z.string(),
+        }),
+      )
+      .default([]),
+  }),
+});
+class BlockedError extends Error {
+  constructor(
+    message: string,
+    public tabIds: string[] = [],
+    public workspace?: string,
+  ) {
+    super(message);
+  }
+}
+const toggle = (list: string[], id: string) =>
+  list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+function Sidebar({
+  theme: { colors: c },
+  navigation,
+  active,
+  tabs,
+  client,
+}: PluginSidebarViewProps & { tabs?: Tabs; client?: PluginClientContext }) {
+  const agents = useAgents({ groupBy: agentGroup }),
+    spaces = useWorkspaces({ groupBy: workspaceGroup }),
+    hosts = useHosts();
+  const settings = useSettings(prefs);
+  const protectionSettings = useSettings(protection);
+  const identifyHost = useRpc(protectionHost);
+  const [protectionHostId, setProtectionHostId] = useState("");
+  useEffect(() => {
+    let live = true;
+    void identifyHost({})
+      .then((x) => {
+        if (live) setProtectionHostId(x.host);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [identifyHost]);
+  const s = settings.status === "ready" ? settings.values : schema.parse({});
+  const save = (change: Partial<typeof s>) => {
+    if (settings.status === "ready" && !settings.saving)
+      void settings.save({ ...s, ...change }, settings.revision);
+  };
+  const [error, setError] = useState("");
+  const [noteOk, setNoteOk] = useState(false);
+  const noteTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  // report(text) shows an error; report(text, true) shows a result that succeeded.
+  const report = (text: string, ok = false) => {
+    if (noteTimer.current) clearTimeout(noteTimer.current);
+    setError(text);
+    setNoteOk(ok);
+    if (text && ok) noteTimer.current = setTimeout(() => setError(""), 8000);
+  };
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [globalHistoryOpen, setGlobalHistoryOpen] = useState(false);
+  const [globalQuery, setGlobalQuery] = useState("");
+  const [globalMatches, setGlobalMatches] = useState<
+    { key: string; title: string; preview: string; count: number }[]
+  >([]);
+  const [alias, setAlias] = useState("");
+  const [groupName, setGroupName] = useState("");
+  const [history, setHistory] = useState<Awaited<
+    ReturnType<typeof readConversation>
+  > | null>(null);
+  const [bodyQuery, setBodyQuery] = useState("");
+  const [batch, setBatch] = useState<
+    { request: LifecycleRequest; plan: LifecyclePlan }[]
+  >([]);
+  const [batchText, setBatchText] = useState("");
+  const [batchOutput, setBatchOutput] = useState<string[]>([]);
+  const autoSeen = React.useRef(new Set<string>());
+  const autoWindow = React.useRef<number[]>([]);
+  useSubscription(childCreated, {}, (event) => {
+    const id = key(event.host, event.id);
+    if (autoSeen.current.has(id)) return;
+    autoSeen.current.add(id);
+    if (
+      !s.autoOpen ||
+      !client ||
+      active.workspace?.hostId !== event.host ||
+      active.workspace.id !== event.workspace ||
+      tabs?.hidden.has(id)
+    )
+      return;
+    try {
+      const now = Date.now();
+      autoWindow.current = autoWindow.current.filter((t) => now - t < 60000);
+      if (autoWindow.current.length >= 10) {
+        report(
+          "サブエージェントの自動タブ上限です。残りは一覧から開いてください",
+        );
+        return;
+      }
+      autoWindow.current.push(now);
+      const layout = client.workspaceLayout(event.workspace);
+      if (
+        !layout
+          .get()
+          .tabs.some(
+            (t) => t.panelId === "paseo/agent" && t.params.agentId === event.id,
+          )
+      )
+        layout.open(
+          { panelId: "paseo/agent", params: { agentId: event.id } },
+          { intent: "background" },
+        );
+    } catch {
+      report("新規サブエージェントは一覧から開いてください");
+    }
+  });
+  const requestPreview = useRpc(previewLifecycle);
+  const forkPrepare = useRpc(prepareNativeFork),
+    forkPreview = useRpc(previewNativeFork),
+    forkExecute = useRpc(executeNativeFork);
+  const [forkSource, setForkSource] = useState<{
+    source: NativeForkSource;
+    parentNativeId: string;
+    cwd: string;
+    title: string;
+  } | null>(null);
+  const [forkId, setForkId] = useState("");
+  const [forkConfirmed, setForkConfirmed] = useState(false);
+  const [forkPlan, setForkPlan] = useState<{
+    request: NativeForkTarget;
+    token: string;
+    expires: number;
+  } | null>(null);
+  const [forkText, setForkText] = useState("");
+  const requestExecute = useRpc(executeLifecycle);
+  const [archived, setArchived] = useState<import("./client/tree.ts").Item[]>(
+    [],
+  );
+  const [archiveVisible, setArchiveVisible] = useState(false);
+  const [lifecyclePlan, setLifecyclePlan] = useState<{
+    request: LifecycleRequest;
+    plan: LifecyclePlan;
+  } | null>(null);
+  const [confirmation, setConfirmation] = useState("");
+  async function loadArchived() {
+    const result: import("./client/tree.ts").Item[] = [];
+    try {
+      for (const h of hosts.filter((h) => h.status === "online")) {
+        const api = getPaseoClient(h.serverId);
+        let cursor: string | undefined;
+        const seen = new Set<string>();
+        do {
+          const page = await api.agents.list({
+            filter: {
+              archivedOnly: true,
+              includeArchived: true,
+              includeBackground: true,
+            },
+            includeBackground: true,
+            page: { limit: 200, cursor },
+          });
+          for (const { agent: a, project } of page.entries) {
+            if (!a.archivedAt || !a.workspaceId || seen.has(a.id)) continue;
+            seen.add(a.id);
+            result.push({
+              host: h.serverId,
+              id: a.id,
+              workspace: a.workspaceId,
+              project: project.projectKey,
+              projectName: project.projectName,
+              branch: project.workspaceName ?? undefined,
+              parent: a.labels["paseo.parent-agent-id"] ?? null,
+              title: a.title ?? a.id,
+              state: "ARCHIVED",
+              archived: true,
+              helper: a.background,
+              info: a.provider + " · " + (a.model ?? ""),
+            });
+          }
+          const next = page.pageInfo.nextCursor ?? undefined;
+          if (page.pageInfo.hasMore && (!next || next === cursor))
+            throw Error("一覧が不完全です");
+          cursor = page.pageInfo.hasMore ? next : undefined;
+        } while (cursor);
+      }
+      setArchived(result);
+      setArchiveVisible(true);
+    } catch (e) {
+      report("保管一覧の取得に失敗しました");
+    }
+  }
+  const [blocked, setBlocked] = useState<{
+    message: string;
+    tabIds: string[];
+    workspace?: string;
+  } | null>(null);
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const [menuPage, setMenuPage] = useState<
+    | "menu"
+    | "details"
+    | "child"
+    | "delete"
+    | "archive"
+    | "history"
+    | "rename"
+    | "fork"
+    | "folder"
+    | "parent"
+  >("menu");
+  const [newFolder, setNewFolder] = useState("");
+  const [parentQuery, setParentQuery] = useState("");
+  const [plan, setPlan] = useState<ChildPlan | null>(null);
+  const [childTitle, setChildTitle] = useState("");
+  const [childPrompt, setChildPrompt] = useState("");
+  // Devin child session: the parent's summary that is attached to the first message.
+  const [devinSummary, setDevinSummary] = useState("");
+  // Set once the user has been told the summary is empty; a second press creates without it.
+  const [noSummaryOk, setNoSummaryOk] = useState(false);
+  const [summaryBusy, setSummaryBusy] = useState(false);
+  const askSummary = useRpc(summarizeParent);
+  const [busy, setBusy] = useState(false);
+  const operationRef = React.useRef(false);
+  const requestRef = React.useRef("");
+  const retainedRequest = React.useRef(false);
+  function closeMenu() {
+    if (operationRef.current) return;
+    summaryToken.current++;
+    inspect("");
+    setMenuPage("menu");
+    setPlan(null);
+  }
+  const [search, find] = useState(""),
+    [filter, show] = useState(""),
+    [detail, inspect] = useState(""),
+    [selected, select] = useState<string[]>([]),
+    [review, preview] = useState(false);
+  const online = useMemo(
+    () =>
+      new Set(
+        hosts.filter((h) => h.status === "online").map((h) => h.serverId),
+      ),
+    [hosts],
+  );
+  const revision = useSyncExternalStore(
+    tabs?.subscribe ?? (() => () => {}),
+    tabs?.version ?? (() => 0),
+  );
+  useLayoutEffect(() => {
+    tabs?.attach(active.workspace);
+  }, [tabs, active.workspace]);
+  const items = useMemo(
+    () =>
+      adapt(agents, spaces, online).map((a) => ({
+        ...a,
+        hidden: tabs?.hidden.has(key(a.host, a.id)) ?? false,
+      })),
+    [agents, spaces, online, revision, tabs],
+  );
+  const projectRefs = useProjects();
+  const refs = useMemo(
+    () =>
+      new Map(
+        agents.flatMap((g) =>
+          g.items.map((r) => [key(r.hostId, r.id), r] as const),
+        ),
+      ),
+    [agents],
+  );
+  const activeTabs = useWorkspaceLayout(
+    active.workspace?.hostId === protectionHostId ? active.workspace.id : "",
+    (state) => state.tabs,
+  );
+  const tabOrder = useMemo(
+    () =>
+      s.syncTabOrder && active.workspace
+        ? activeTabs
+            .filter((t) => t.panelId === "paseo/agent")
+            .map((t) => key(active.workspace!.hostId, t.params.agentId))
+        : [],
+    [activeTabs, active.workspace, s.syncTabOrder],
+  );
+  // Devin Desktop's own folders and fork parents, read once per change of the session set.
+  const loadDevin = useRpc(devinAnnotations);
+  type DevinState = {
+    available: boolean;
+    reason?: string;
+    annotations: Record<
+      string,
+      { folder: string | null; parent: string | null }
+    >;
+    natives: Record<string, string>;
+  };
+  const [devin, setDevin] = useState<DevinState | null>(null);
+  const [devinBusy, setDevinBusy] = useState(false);
+  const devinIds = useMemo(
+    () =>
+      [...items, ...archived]
+        .filter(
+          (a) =>
+            a.host === protectionHostId &&
+            a.provider === "devin-acp" &&
+            /^[0-9a-f-]{36}$/i.test(a.id),
+        )
+        .map((a) => a.id)
+        .sort()
+        .filter((id, i, all) => all.indexOf(id) === i),
+    [items, archived, protectionHostId],
+  );
+  const devinKey = devinIds.join(",");
+  const refreshDevin = React.useCallback(async () => {
+    if (!protectionHostId || !devinIds.length) return;
+    setDevinBusy(true);
+    try {
+      setDevin(await loadDevin({ agents: devinIds }));
+    } catch (e) {
+      setDevin({
+        available: false,
+        reason: e instanceof Error ? e.message : "読み込みに失敗しました",
+        annotations: {},
+        natives: {},
+      });
+    } finally {
+      setDevinBusy(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadDevin, protectionHostId, devinKey]);
+  useEffect(() => {
+    const t = setTimeout(() => void refreshDevin(), 1500);
+    return () => clearTimeout(t);
+  }, [refreshDevin]);
+  const devinMaps = useMemo(() => {
+    const folders: Record<string, string> = {},
+      parents: Record<string, string> = {};
+    if (!devin?.available) return { folders, parents };
+    const byNative = new Map(
+      Object.entries(devin.natives).map(([id, n]) => [n, id] as const),
+    );
+    const paseoParent = new Map(
+      [...items, ...archived].map((a) => [a.id, a.parent] as const),
+    );
+    for (const [id, native] of Object.entries(devin.natives)) {
+      const note = devin.annotations[native];
+      if (!note) continue;
+      const k = key(protectionHostId, id);
+      if (note.folder) folders[k] = note.folder;
+      const up = note.parent ? byNative.get(note.parent) : undefined;
+      // A sub-agent keeps the parent Paseo reports; Devin's parent fills the rest.
+      if (up && up !== id && !paseoParent.get(id))
+        parents[k] = key(protectionHostId, up);
+    }
+    return { folders, parents };
+  }, [devin, items, archived, protectionHostId]);
+  const allFolders = useMemo(
+    () => ({ ...devinMaps.folders, ...s.folders }),
+    [devinMaps, s.folders],
+  );
+  const allParents = useMemo(
+    () => ({ ...devinMaps.parents, ...s.parents }),
+    [devinMaps, s.parents],
+  );
+  const { rows, nodes, roots } = useMemo(
+    () =>
+      tree(
+        archiveVisible
+          ? [
+              ...items,
+              ...archived.filter(
+                (a) => !items.some((b) => b.host === a.host && b.id === a.id),
+              ),
+            ]
+          : items,
+        s.pins,
+        s.workspace,
+        search,
+        filter,
+        s.aliases,
+        s.groups,
+        // By-activity order ignores the saved manual order; tab order (when synced) still leads.
+        s.byActivity
+          ? tabOrder
+          : [...tabOrder, ...s.order.filter((k) => !tabOrder.includes(k))],
+        allFolders,
+        allParents,
+        s.byActivity,
+      ),
+    [
+      items,
+      s.pins,
+      s.workspace,
+      search,
+      filter,
+      archiveVisible,
+      archived,
+      s.aliases,
+      s.groups,
+      s.order,
+      tabOrder,
+      allFolders,
+      allParents,
+      s.byActivity,
+    ],
+  );
+  const current = active.agent ? key(active.agent.hostId, active.agent.id) : "";
+  const choiceAnchor = React.useRef<string | null>(null);
+  const closed = new Set(search || filter ? [] : s.closed);
+  for (let p = rows.get(current)?.parent; p; p = p.parent) closed.delete(p.key);
+  const data = flatten(roots, closed),
+    visible = new Set(data.map((r) => r.key));
+  const checks = new Map(
+    (review
+      ? checkSelection(
+          items,
+          selected,
+          visible,
+          new Set([...s.pins, ...s.locks]),
+        )
+      : []
+    ).map((r) => [r.id, r.reasons.join(" / ")]),
+  );
+  const line = { flexDirection: "row", alignItems: "center" } as const;
+  // Design tokens (alpha.8): one place for type scale, spacing and surfaces.
+  const ink = {
+    body: s.large ? 15 : 13.5,
+    small: s.large ? 12.5 : 11.5,
+    tiny: s.large ? 11.5 : 10.5,
+    title: s.large ? 15 : 14,
+  };
+  const label = { color: c.foreground, fontSize: ink.body };
+  const hint = { color: c.foregroundMuted, fontSize: ink.small };
+  // Text boxes must stand out from the card they sit on.
+  const field = {
+    backgroundColor: c.surface0,
+    borderWidth: 1.5,
+    borderColor: c.accent,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  } as const;
+  const card = {
+    backgroundColor: c.surface1,
+    borderWidth: 1,
+    borderColor: c.surface2,
+    borderRadius: 8,
+    padding: 8,
+    marginVertical: 4,
+  } as const;
+  // Small uppercase-style caption that names a group of controls.
+  const caption = (text: string) => (
+    <Text
+      key={"caption-" + text}
+      style={{
+        color: c.foregroundMuted,
+        fontSize: ink.tiny,
+        fontWeight: "700",
+        letterSpacing: 0.8,
+        marginTop: 6,
+        marginBottom: 2,
+        paddingHorizontal: 2,
+      }}
+    >
+      {text}
+    </Text>
+  );
+  const button = (
+    name: string,
+    action: () => void,
+    on = false,
+    hintText = name,
+    disabled = false,
+    tone: "chip" | "danger" | "primary" = "chip",
+  ) => {
+    // Glyph-only controls (▸ ☑ ⋯ × …) stay borderless so rows remain calm.
+    const glyph = [...name].length <= 2;
+    const danger = tone === "danger";
+    const primary = tone === "primary";
+    return (
+      <Pressable
+        key={hintText}
+        accessibilityRole="button"
+        accessibilityLabel={hintText}
+        disabled={disabled}
+        onPress={action}
+        style={{
+          paddingHorizontal: glyph ? 5 : 9,
+          paddingVertical: glyph ? 4 : 5,
+          margin: glyph ? 0 : 2,
+          opacity: disabled ? 0.45 : 1,
+          backgroundColor: primary ? c.accent : on ? c.surface2 : "transparent",
+          borderWidth: glyph ? 0 : 1,
+          borderColor: primary
+            ? c.accent
+            : danger
+              ? c.statusDanger
+              : on
+                ? c.accent
+                : c.surface2,
+          borderRadius: 6,
+        }}
+      >
+        <Text
+          style={{
+            ...label,
+            fontWeight: on || primary ? "700" : "500",
+            color: primary
+              ? "#ffffff"
+              : danger
+                ? c.statusDanger
+                : on
+                  ? c.accent
+                  : c.foreground,
+          }}
+        >
+          {name}
+        </Text>
+      </Pressable>
+    );
+  };
+  // Compact tinted chip for filters and tools. `tint` is a theme colour; alpha is
+  // only appended to #rrggbb values, otherwise the neutral surface is used.
+  const tinted = (color: string, alpha: string) =>
+    /^#[0-9a-fA-F]{6}$/.test(color) ? color + alpha : c.surface2;
+  const chip = (
+    name: string,
+    action: () => void,
+    on: boolean,
+    tint: string,
+    hintText = name,
+    dim = false,
+  ) => (
+    <Pressable
+      key={hintText}
+      accessibilityRole="button"
+      accessibilityLabel={hintText}
+      onPress={action}
+      style={{
+        paddingHorizontal: 7,
+        paddingVertical: 2,
+        margin: 2,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: on ? tint : tinted(tint, "55"),
+        backgroundColor: on ? tint : tinted(tint, "24"),
+        opacity: dim && !on ? 0.5 : 1,
+      }}
+    >
+      <Text
+        style={{
+          fontSize: ink.tiny,
+          fontWeight: "700",
+          color: on ? c.surface0 : tint,
+        }}
+      >
+        {name}
+      </Text>
+    </Pressable>
+  );
+  function commitRename(row: Row) {
+    const name = alias.trim();
+    // Typing the original title back clears the override.
+    const original = row.item ? row.item.title || row.item.id : "";
+    save({
+      aliases: {
+        ...s.aliases,
+        [row.key]: row.item && name === original ? "" : name,
+      },
+      groups: row.item
+        ? s.groups
+        : { ...s.groups, [row.key]: groupName.trim() },
+    });
+    closeMenu();
+  }
+  const rootRef = React.useRef<unknown>(null);
+  // Tooltip with the full name, shown after the pointer rests on a row for 1 s.
+  const [tip, setTip] = useState<{ text: string; x: number; y: number } | null>(
+    null,
+  );
+  const pointer = React.useRef({ x: 0, y: 0 });
+  const tipTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  function hoverTip(r: Row | null) {
+    if (tipTimer.current) clearTimeout(tipTimer.current);
+    tipTimer.current = null;
+    setTip(null);
+    if (!r) return;
+    tipTimer.current = setTimeout(() => {
+      const rect = (
+        rootRef.current as { getBoundingClientRect?: () => DOMRect } | null
+      )?.getBoundingClientRect?.();
+      setTip({
+        text: r.name,
+        x: pointer.current.x - (rect?.left ?? 0),
+        y: pointer.current.y - (rect?.top ?? 0) + 18,
+      });
+    }, 1000);
+  }
+  const hoverTipRef = React.useRef(hoverTip);
+  hoverTipRef.current = hoverTip;
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const move = (e: MouseEvent) => {
+      pointer.current = { x: e.clientX, y: e.clientY };
+    };
+    const hide = () => hoverTipRef.current(null);
+    document.addEventListener("mousemove", move, true);
+    document.addEventListener("pointerdown", hide, true);
+    document.addEventListener("keydown", hide, true);
+    return () => {
+      document.removeEventListener("mousemove", move, true);
+      document.removeEventListener("pointerdown", hide, true);
+      document.removeEventListener("keydown", hide, true);
+      if (tipTimer.current) clearTimeout(tipTimer.current);
+    };
+  }, []);
+  const [rootSize, setRootSize] = useState({ w: 320, h: 600 });
+  const [menuH, setMenuH] = useState(440);
+  // Place the floating menu at a pointer position given in viewport coordinates.
+  function showMenu(r: Row, at?: { clientX?: number; clientY?: number }) {
+    if (operationRef.current) return;
+    const rect = (
+      rootRef.current as { getBoundingClientRect?: () => DOMRect } | null
+    )?.getBoundingClientRect?.();
+    setMenuAt(
+      at && typeof at.clientX === "number" && typeof at.clientY === "number"
+        ? {
+            x: at.clientX - (rect?.left ?? 0),
+            y: at.clientY - (rect?.top ?? 0),
+          }
+        : null,
+    );
+    setMenuPage("menu");
+    setPlan(null);
+    inspect(r.key);
+  }
+  const menuItem = (
+    name: string,
+    action: () => void,
+    hintText = name,
+    disabled = false,
+    tone: "normal" | "danger" = "normal",
+    on = false,
+  ) => (
+    <Pressable
+      key={hintText}
+      accessibilityRole="button"
+      accessibilityLabel={hintText}
+      disabled={disabled}
+      onPress={action}
+      style={(state) => ({
+        paddingHorizontal: 12,
+        paddingVertical: 7,
+        borderRadius: 6,
+        opacity: disabled ? 0.4 : 1,
+        backgroundColor: (state as { hovered?: boolean }).hovered
+          ? c.surface2
+          : "transparent",
+      })}
+    >
+      <Text
+        style={{
+          fontSize: ink.body,
+          fontWeight: on ? "700" : "400",
+          color:
+            tone === "danger" ? c.statusDanger : on ? c.accent : c.foreground,
+        }}
+      >
+        {name}
+      </Text>
+    </Pressable>
+  );
+  const menuRule = (k: string) => (
+    <View
+      key={k}
+      style={{ height: 1, backgroundColor: c.surface2, marginVertical: 4 }}
+    />
+  );
+  // Right-click anywhere on a row opens the same menu as the ⋯ button.
+  const showMenuRef = React.useRef(showMenu);
+  showMenuRef.current = showMenu;
+  const rowsRef = React.useRef(rows);
+  rowsRef.current = rows;
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const handler = (e: MouseEvent) => {
+      const root = rootRef.current as HTMLElement | null;
+      const target = e.target as HTMLElement | null;
+      if (!root?.contains || !target || !root.contains(target)) return;
+      if (target.closest("input, textarea")) return; // keep standard copy/paste
+      const hit = target.closest("[id^='sbe-row-']");
+      if (!hit) return;
+      const row = rowsRef.current.get(
+        decodeURIComponent(hit.id.slice("sbe-row-".length)),
+      );
+      if (!row) return;
+      e.preventDefault();
+      e.stopPropagation();
+      showMenuRef.current(row, e);
+    };
+    document.addEventListener("contextmenu", handler, true);
+    return () => document.removeEventListener("contextmenu", handler, true);
+  }, []);
+  function open(r: Row) {
+    if (r.item?.archived) {
+      void restoreView(r);
+      return;
+    }
+    const ref = refs.get(r.key);
+    if (
+      ref &&
+      r.item &&
+      !r.warning &&
+      !r.item.helper &&
+      online.has(r.item.host)
+    ) {
+      try {
+        navigation.openAgent(ref);
+        tabs?.reveal(ref.hostId, ref.id);
+        report("");
+      } catch {
+        report("対象を開けません。接続と一覧を確認してください");
+      }
+    } else showMenu(r);
+  }
+  const d = rows.get(detail);
+  // Close the floating menu on a click or Escape anywhere outside it,
+  // including outside the sidebar where the backdrop cannot reach.
+  const menuOpen = !!d && !review && menuPage === "menu";
+  const closeMenuRef = React.useRef(closeMenu);
+  closeMenuRef.current = closeMenu;
+  useEffect(() => {
+    if (!menuOpen || typeof document === "undefined") return;
+    const down = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.("#sbe-menu")) return;
+      if (target?.closest?.('[aria-label^="詳細 "]')) return; // ⋯ toggles itself
+      closeMenuRef.current();
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeMenuRef.current();
+    };
+    document.addEventListener("pointerdown", down, true);
+    document.addEventListener("keydown", esc, true);
+    return () => {
+      document.removeEventListener("pointerdown", down, true);
+      document.removeEventListener("keydown", esc, true);
+    };
+  }, [menuOpen]);
+  async function restoreView(row: Row) {
+    if (!row.item || !client || !online.has(row.item.host)) return;
+    try {
+      const a = row.item;
+      const record = (await getPaseoClient(a.host).agents.ref(a.id).refresh())
+        ?.agent;
+      if (
+        !record?.archivedAt ||
+        record.id !== a.id ||
+        record.workspaceId !== a.workspace
+      )
+        throw Error("保管状態が変更されました");
+      client.openScreen({
+        screenId: "restore",
+        params: { host: a.host, id: a.id, title: a.title },
+      });
+      report("本体のアーカイブ解除ボタンで復元してください");
+      closeMenu();
+    } catch (e) {
+      report(e instanceof Error ? e.message : "保管セッションを開けません");
+    }
+  }
+  async function searchBodies() {
+    const query = globalQuery.trim().toLowerCase();
+    if (!query || operationRef.current) return;
+    const chosen = selected.length
+      ? data.filter((r) => r.item && selected.includes(r.key))
+      : data.filter((r) => r.item);
+    if (selected.length && chosen.length !== selected.length) {
+      report("表示外の選択を解除してください");
+      return;
+    }
+    if (chosen.length > 10) {
+      report("本文検索は10件まで。タイトル検索または選択で絞ってください");
+      return;
+    }
+    operationRef.current = true;
+    setBusy(true);
+    setGlobalMatches([]);
+    const results: typeof globalMatches = [];
+    try {
+      for (const row of chosen) {
+        const a = row.item!;
+        if (!online.has(a.host)) throw Error("切断中のホストがあります");
+        const history = await readConversation(getPaseoClient(a.host), a.id);
+        const matches = history.messages.filter((m) =>
+          m.text.toLowerCase().includes(query),
+        );
+        if (matches.length)
+          results.push({
+            key: row.key,
+            title: row.name,
+            preview: matches[0].text.slice(0, 500),
+            count: matches.length,
+          });
+      }
+      setGlobalMatches(results);
+      report("本文検索: " + results.length + " セッション");
+    } catch (e) {
+      setGlobalMatches(results);
+      report("本文検索中断 " + (e instanceof Error ? e.message : ""));
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  async function startHistory(row: Row) {
+    if (!row.item || !online.has(row.item.host) || operationRef.current) return;
+    operationRef.current = true;
+    setBusy(true);
+    setMenuPage("history");
+    setHistory(null);
+    setBodyQuery("");
+    try {
+      setHistory(
+        await readConversation(getPaseoClient(row.item.host), row.item.id),
+      );
+    } catch (e) {
+      report(e instanceof Error ? e.message : "履歴取得に失敗しました");
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  async function prepareBatch(operation: "archive" | "delete") {
+    if (operationRef.current || !selected.length || selected.length > 10)
+      return;
+    operationRef.current = true;
+    setBusy(true);
+    setBatch([]);
+    setBatchText("");
+    setBatchOutput([]);
+    try {
+      const plans = [];
+      for (const id of selected) {
+        const r = rows.get(id);
+        if (!r || !visible.has(id))
+          throw Error("表示外の選択を解除してください");
+        const request = lifecycleRequest(r, operation);
+        plans.push({ request, plan: await requestPreview(request) });
+      }
+      setBatch(plans);
+    } catch (e) {
+      report(e instanceof Error ? e.message : "確認に失敗しました");
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  async function runBatch() {
+    if (
+      operationRef.current ||
+      !batch.length ||
+      batchText !== batch[0].request.operation.toUpperCase()
+    )
+      return;
+    operationRef.current = true;
+    setBusy(true);
+    const results: string[] = [];
+    let completedCount = 0;
+    try {
+      for (const entry of batch) {
+        const id = key(entry.request.host, entry.request.id),
+          row = rows.get(id);
+        if (!row || !visible.has(id) || !selected.includes(id))
+          throw Error("選択が変化しました");
+        const request = lifecycleRequest(row, entry.request.operation);
+        await requestExecute({ ...request, token: entry.plan.token });
+        results.push(entry.plan.title + " · 完了");
+        completedCount++;
+      }
+    } catch (e) {
+      results.push(
+        "中断: " +
+          (e instanceof Error ? e.message : "結果不明") +
+          "。以降は未実行",
+      );
+    } finally {
+      for (const entry of batch.slice(completedCount))
+        results.push(entry.plan.title + " · 未完了");
+      setBatchOutput(results);
+      setBatch([]);
+      setBusy(false);
+      operationRef.current = false;
+      if (archiveVisible) void loadArchived();
+    }
+  }
+  function commitOrder(row: Row, ordered: string[]) {
+    // The plugin SDK can neither place a tab at an index nor reorder within a pane, so
+    // while tab-order sync is on the tabs decide the order of the rows that have one.
+    if (s.syncTabOrder && ordered.some((k) => tabOrder.includes(k))) {
+      report(
+        "タブ順同期がONの間、タブのあるセッションの順序はタブ順に従います。タブをドラッグして並べ替えるか、同期をOFFにしてください。",
+      );
+      return;
+    }
+    if (s.byActivity && rows.get(row.key)?.item) {
+      report(
+        "セッションは最終実行の新しい順に並びます。手動で並べ替えるには、表示設定の「最終実行順」をOFFにしてください。",
+      );
+      return;
+    }
+    save({
+      order: [...s.order.filter((k) => !ordered.includes(k)), ...ordered],
+    });
+  }
+  function moveRow(row: Row, delta: number) {
+    const peers = row.parent?.children ?? roots;
+    const index = peers.findIndex((r) => r.key === row.key),
+      to = index + delta;
+    if (to < 0 || to >= peers.length) return;
+    const ordered = peers.map((r) => r.key);
+    [ordered[index], ordered[to]] = [ordered[to], ordered[index]];
+    commitOrder(row, ordered);
+  }
+  // Drag and drop: drop a row onto a sibling to place it before that sibling.
+  function dropRow(dragKey: string, targetKey: string) {
+    const a = rows.get(dragKey),
+      b = rows.get(targetKey);
+    if (!a || !b || a === b || a.parent !== b.parent) return;
+    const without = (a.parent?.children ?? roots)
+      .map((r) => r.key)
+      .filter((k) => k !== dragKey);
+    without.splice(without.indexOf(targetKey), 0, dragKey);
+    commitOrder(a, without);
+  }
+  const dropRowRef = React.useRef(dropRow);
+  dropRowRef.current = dropRow;
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = rootRef.current as HTMLElement | null;
+    if (!root?.querySelectorAll) return;
+    for (const el of root.querySelectorAll<HTMLElement>("[id^='sbe-row-']"))
+      el.draggable = true;
+    let dragging = "";
+    const keyOf = (e: Event) => {
+      const hit = (e.target as HTMLElement | null)?.closest?.(
+        "[id^='sbe-row-']",
+      );
+      return hit ? decodeURIComponent(hit.id.slice("sbe-row-".length)) : "";
+    };
+    const mark = (e: Event, on: boolean) => {
+      const hit = (e.target as HTMLElement | null)?.closest?.(
+        "[id^='sbe-row-']",
+      ) as HTMLElement | null;
+      if (hit) hit.style.boxShadow = on ? "inset 0 2px 0 0 currentColor" : "";
+    };
+    const start = (e: DragEvent) => {
+      dragging = keyOf(e);
+      if (dragging) {
+        e.dataTransfer?.setData("text/plain", dragging);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+      }
+    };
+    const over = (e: DragEvent) => {
+      if (!dragging) return;
+      const target = keyOf(e);
+      const a = rowsRef.current.get(dragging),
+        b = rowsRef.current.get(target);
+      if (a && b && a !== b && a.parent === b.parent) {
+        e.preventDefault();
+        mark(e, true);
+      }
+    };
+    const leave = (e: DragEvent) => mark(e, false);
+    const drop = (e: DragEvent) => {
+      mark(e, false);
+      const target = keyOf(e);
+      if (dragging && target) {
+        e.preventDefault();
+        dropRowRef.current(dragging, target);
+      }
+      dragging = "";
+    };
+    const end = () => {
+      dragging = "";
+    };
+    // Rows mounted after the last render (list scrolling) become draggable on hover.
+    const arm = (e: Event) => {
+      const hit = (e.target as HTMLElement | null)?.closest?.(
+        "[id^='sbe-row-']",
+      ) as HTMLElement | null;
+      if (hit) hit.draggable = true;
+    };
+    root.addEventListener("mouseover", arm);
+    root.addEventListener("dragstart", start);
+    root.addEventListener("dragover", over);
+    root.addEventListener("dragleave", leave);
+    root.addEventListener("drop", drop);
+    root.addEventListener("dragend", end);
+    return () => {
+      root.removeEventListener("mouseover", arm);
+      root.removeEventListener("dragstart", start);
+      root.removeEventListener("dragover", over);
+      root.removeEventListener("dragleave", leave);
+      root.removeEventListener("drop", drop);
+      root.removeEventListener("dragend", end);
+    };
+  });
+  function lifecycleRequest(
+    row: Row,
+    operation: "archive" | "delete",
+  ): LifecycleRequest {
+    if (
+      !row.item ||
+      !client ||
+      settings.status !== "ready" ||
+      settings.saving ||
+      !online.has(row.item.host)
+    )
+      throw Error("状態・保護設定が未確認です");
+    const t = row.item;
+    // Name the exact blocker; the server repeats these checks authoritatively.
+    if (s.pins.includes(row.key) || s.locks.includes(row.key))
+      throw new BlockedError(
+        "ピン留めまたは端末保護中です。メニューで解除してください。",
+      );
+    // "親不明" only means the parent is not listed; the server still checks the parent.
+    if (row.warning && row.warning !== "親不明")
+      throw new BlockedError("対象が不明または競合しています: " + row.warning);
+    return {
+      host: t.host,
+      id: t.id,
+      workspace: t.workspace,
+      operation,
+      protected:
+        s.pins.includes(row.key) ||
+        s.locks.includes(row.key) ||
+        (!!row.warning && row.warning !== "親不明"),
+      open: false,
+    };
+  }
+  async function startLifecycle(row: Row, operation: "archive" | "delete") {
+    if (operationRef.current) return;
+    setMenuPage(operation);
+    setLifecyclePlan(null);
+    setConfirmation("");
+    report("");
+    operationRef.current = true;
+    setBusy(true);
+    try {
+      setBlocked(null);
+      lifecycleRequest(row, operation); // pins and unknown targets stop here
+      const request = lifecycleRequest(row, operation);
+      const plan = await requestPreview(request);
+      setLifecyclePlan({ request, plan });
+    } catch (e) {
+      if (e instanceof BlockedError) {
+        setBlocked({
+          message: e.message,
+          tabIds: e.tabIds,
+          workspace: e.workspace,
+        });
+        report("");
+      } else report(e instanceof Error ? e.message : "操作できません");
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  async function confirmLifecycle() {
+    if (
+      !lifecyclePlan ||
+      !d ||
+      operationRef.current ||
+      confirmation !== lifecyclePlan.request.operation.toUpperCase()
+    )
+      return;
+    operationRef.current = true;
+    setBusy(true);
+    try {
+      const latest = lifecycleRequest(d, lifecyclePlan.request.operation);
+      await requestExecute({ ...latest, token: lifecyclePlan.plan.token });
+      report(
+        latest.operation === "delete"
+          ? "完全削除しました"
+          : "アーカイブしました",
+      );
+      if (archiveVisible) await loadArchived();
+      setLifecyclePlan(null);
+      inspect("");
+      setMenuPage("menu");
+    } catch (e) {
+      setLifecyclePlan(null);
+      report(
+        "操作を拒否、または結果不明。再送せず一覧を確認してください。 " +
+          (e instanceof Error ? e.message : ""),
+      );
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  async function startNativeFork(row: Row) {
+    if (!row.item || operationRef.current || !online.has(row.item.host)) return;
+    operationRef.current = true;
+    setBusy(true);
+    setForkSource(null);
+    setForkPlan(null);
+    setForkText("");
+    setForkId("");
+    setForkConfirmed(false);
+    setMenuPage("fork");
+    report("");
+    try {
+      const source = {
+        host: row.item.host,
+        parent: row.item.id,
+        workspace: row.item.workspace,
+      };
+      const prepared = await forkPrepare(source);
+      setForkSource({ source, ...prepared });
+    } catch (e) {
+      report(e instanceof Error ? e.message : "Devin親を確認できません");
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  async function planNativeFork() {
+    if (!forkSource || !forkConfirmed || operationRef.current) return;
+    operationRef.current = true;
+    setBusy(true);
+    setForkPlan(null);
+    report("");
+    try {
+      const request: NativeForkTarget = {
+        ...forkSource.source,
+        forkId: forkId.trim(),
+        confirmed: true,
+      };
+      const plan = await forkPreview(request);
+      setForkPlan({ request, token: plan.token, expires: plan.expires });
+      setForkText("");
+    } catch (e) {
+      report(e instanceof Error ? e.message : "分岐先を確認できません");
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  async function registerNativeFork() {
+    if (!forkPlan || forkText !== "FORK" || operationRef.current) return;
+    operationRef.current = true;
+    setBusy(true);
+    setForkPlan(null);
+    try {
+      const result = await forkExecute({
+        ...forkPlan.request,
+        token: forkPlan.token,
+      });
+      report(
+        result.sharedContext
+          ? "Native Fork をサブエージェントとして登録しました。共通の先頭本文 " +
+              result.sharedMessages +
+              "件を照合しました。"
+          : "サブエージェントとして登録しました。継承本文の一致は確認できませんでした。",
+      );
+      setForkSource(null);
+      setMenuPage("menu");
+      inspect("");
+    } catch (e) {
+      report(
+        "登録結果を一覧で確認してください。自動再送しません。" +
+          (e instanceof Error ? e.message : ""),
+      );
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  async function startChild(row: Row) {
+    if (!row.item || !online.has(row.item.host) || operationRef.current) return;
+    operationRef.current = true;
+    setBusy(true);
+    report("");
+    try {
+      const result = await prepareChild(
+        getPaseoClient(row.item.host),
+        row.item,
+      );
+      setPlan(result);
+      setChildTitle("");
+      setChildPrompt("");
+      requestRef.current = crypto.randomUUID();
+      retainedRequest.current = false;
+      setMenuPage("child");
+    } catch (e) {
+      report(e instanceof Error ? e.message : "親の確認に失敗しました");
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  // Rows an operation applies to: the whole selection when the row is part of it.
+  function targetsOf(row: Row) {
+    const keys =
+      selected.includes(row.key) && selected.length > 1 ? selected : [row.key];
+    return keys.filter((k) => rows.get(k)?.item);
+  }
+  function moveToFolder(row: Row, name: string) {
+    const folders = { ...s.folders };
+    for (const k of targetsOf(row)) {
+      if (name) folders[k] = name;
+      else delete folders[k];
+    }
+    save({ folders });
+    closeMenu();
+  }
+  function setParent(row: Row, parentKey: string) {
+    const parents = { ...s.parents };
+    for (const k of targetsOf(row)) {
+      if (parentKey && k !== parentKey) parents[k] = parentKey;
+      else delete parents[k];
+    }
+    save({ parents });
+    closeMenu();
+  }
+  // Newest usable session below a group, project or workspace row. Its provider, model
+  // and mode become the settings of the new session, in that session's own workspace.
+  function templateFor(row: Row): Row | undefined {
+    let best: Row | undefined;
+    const walk = (r: Row) => {
+      const a = r.item;
+      if (
+        a &&
+        !a.archived &&
+        !a.helper &&
+        !r.warning &&
+        a.state !== "UNKNOWN" &&
+        online.has(a.host) &&
+        (!best || (a.lastActivityAt ?? "") > (best.item?.lastActivityAt ?? ""))
+      )
+        best = r;
+      r.children.forEach(walk);
+    };
+    walk(row);
+    return best;
+  }
+  type Choices = {
+    providers: string[];
+    models: {
+      id: string;
+      label: string;
+      thinking: { id: string; label: string }[];
+      defaultThinking: string | null;
+    }[];
+    modes: { id: string; label: string }[];
+    note?: string;
+  };
+  const [choices, setChoices] = useState<Choices | null>(null);
+  // Provider / model / thinking / mode choices of the host, for a new session.
+  async function loadChoices(host: string, cwd: string, provider: string) {
+    try {
+      const api = getPaseoClient(host);
+      const [avail, models, modes] = await Promise.all([
+        api.providers.listAvailable(),
+        api.providers.listModels(provider as never, { cwd }),
+        api.providers.listModes(provider as never, { cwd }),
+      ]);
+      setChoices({
+        providers: avail.providers
+          .filter((p) => p.available)
+          .map((p) => p.provider),
+        models: (models.models ?? [])
+          .filter((m) => m.isSelectable !== false)
+          .map((m) => ({
+            id: m.id,
+            label: m.label,
+            thinking: (m.thinkingOptions ?? []).map((t) => ({
+              id: t.id,
+              label: t.label,
+            })),
+            defaultThinking: m.defaultThinkingOptionId ?? null,
+          })),
+        modes: (modes.modes ?? []).map((m) => ({ id: m.id, label: m.label })),
+      });
+    } catch (e) {
+      setChoices({
+        providers: [],
+        models: [],
+        modes: [],
+        note: e instanceof Error ? e.message : "選択肢を取得できません",
+      });
+    }
+  }
+  function pickProvider(provider: string) {
+    if (!plan) return;
+    setPlan({ ...plan, provider, model: "", mode: null, thinking: null });
+    setChoices(null);
+    void loadChoices(plan.parent.host, plan.parent.cwd ?? "", provider);
+  }
+  function pickModel(id: string) {
+    if (!plan || !choices) return;
+    const m = choices.models.find((x) => x.id === id);
+    setPlan({
+      ...plan,
+      model: id,
+      thinking:
+        m?.thinking.find((t) => t.id === plan.thinking)?.id ??
+        m?.defaultThinking ??
+        m?.thinking[0]?.id ??
+        null,
+    });
+  }
+  // "＋": Paseo's own new-chat screen for the row's project, through the public
+  // navigation.openProject (the same call Atrium's "start chat" row uses). No key events.
+  function startNative(row: Row) {
+    const t = templateFor(row),
+      host = t?.item?.host,
+      project = t?.item?.project,
+      ref =
+        host && project
+          ? projectRefs.find((r) => r.hostId === host && r.id === project)
+          : undefined;
+    if (!ref) {
+      report(
+        "新規エージェントを開く Project が見つかりません。接続と一覧を確認してください",
+      );
+      return;
+    }
+    try {
+      navigation.openProject(ref);
+      report("");
+    } catch {
+      report("新規エージェント画面を開けませんでした");
+    }
+  }
+  // Devin "child session": an independent session (not a Paseo sub-agent) that starts with
+  // a summary of its parent, shown below the parent in the tree.
+  async function startDevinChild(row: Row) {
+    if (!row.item || !online.has(row.item.host) || operationRef.current) return;
+    operationRef.current = true;
+    setBusy(true);
+    report("");
+    try {
+      const result = await prepareChild(
+        getPaseoClient(row.item.host),
+        row.item,
+      );
+      setPlan({ ...result, independent: true, devinChild: true });
+      setChoices(null);
+      void loadChoices(row.item.host, row.item.cwd ?? "", result.provider);
+      setChildTitle("");
+      setChildPrompt("");
+      setDevinSummary("");
+      setNoSummaryOk(false);
+      requestRef.current = crypto.randomUUID();
+      retainedRequest.current = false;
+      setMenuPage("child");
+      // The summary is requested as soon as the page opens; the button makes a new one.
+      void fetchSummary(
+        { ...result, independent: true, devinChild: true },
+        true,
+      );
+    } catch (e) {
+      report(e instanceof Error ? e.message : "親の確認に失敗しました");
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  const summaryToken = React.useRef(0);
+  async function fetchSummary(target: ChildPlan | null = plan, auto = false) {
+    if (!target?.devinChild || summaryBusy) return;
+    const mine = ++summaryToken.current;
+    setSummaryBusy(true);
+    report("");
+    try {
+      const r = await askSummary({
+        parent: target.parent.id,
+        workspace: target.parent.workspace,
+      });
+      // A newer request (or another page) owns the box now.
+      if (mine !== summaryToken.current) return;
+      // The automatic request never overwrites what has been typed meanwhile.
+      setDevinSummary((old) => (auto && old.trim() ? old : r.summary));
+      report(
+        "親の要約を取得しました。内容を確認・編集してから作成してください",
+        true,
+      );
+    } catch (e) {
+      report(
+        e instanceof Error
+          ? e.message
+              .replace(/^Request failed:\s*/, "")
+              .replace(/\s*requestType=.*$/, "")
+          : "要約を取得できません",
+      );
+    } finally {
+      setSummaryBusy(false);
+    }
+  }
+  async function startNew(row: Row) {
+    const template = templateFor(row);
+    if (!template?.item || operationRef.current) {
+      report("設定の元にできる稼働可能なセッションがありません");
+      return;
+    }
+    operationRef.current = true;
+    setBusy(true);
+    report("");
+    try {
+      const result = await prepareChild(
+        getPaseoClient(template.item.host),
+        template.item,
+      );
+      setPlan({ ...result, independent: true });
+      setChoices(null);
+      void loadChoices(
+        template.item.host,
+        template.item.cwd ?? "",
+        result.provider,
+      );
+      setChildTitle("");
+      setChildPrompt("");
+      requestRef.current = crypto.randomUUID();
+      retainedRequest.current = false;
+      setMenuPage("child");
+    } catch (e) {
+      report(e instanceof Error ? e.message : "設定の元の確認に失敗しました");
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  async function resumeRow(row: Row) {
+    const a = row.item;
+    if (!a || operationRef.current || !online.has(a.host)) return;
+    closeMenu();
+    operationRef.current = true;
+    setBusy(true);
+    report("");
+    try {
+      const handle = getPaseoClient(a.host).agents.ref(a.id);
+      const now = (await handle.refresh())?.agent;
+      if (!now || now.id !== a.id || now.workspaceId !== a.workspace)
+        throw new Error("セッションを確認できません。一覧を更新してください");
+      if (now.archivedAt)
+        throw new Error("保管済みです。復元画面から戻してください");
+      // "error" is a stopped provider session too (shown as CLOSED here).
+      if (now.status !== "closed" && now.status !== "error")
+        throw new Error(
+          "すでに起動中です（状態: " + now.status + "）。再開は不要です",
+        );
+      await handle.reload();
+      const after = (await handle.refresh())?.agent;
+      if (after && after.status !== "closed" && after.status !== "error")
+        report("再開しました（状態: " + after.status + "）", true);
+      else
+        report(
+          "再開を要求しましたが、まだ停止しています（状態: " +
+            (after?.status ?? "不明") +
+            (after?.lastError
+              ? "・" + JSON.stringify(after.lastError).slice(0, 120)
+              : "") +
+            "）",
+        );
+    } catch (e) {
+      report(e instanceof Error ? e.message : "再開できません");
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  async function confirmChild() {
+    if (
+      !plan ||
+      operationRef.current ||
+      retainedRequest.current ||
+      !online.has(plan.parent.host)
+    )
+      return;
+    if (plan.devinChild && !devinSummary.trim() && !noSummaryOk) {
+      setNoSummaryOk(true);
+      report(
+        "親の要約が空です。「親の要約を作成」で取得するか手入力してください。要約なしで作成する場合は、もう一度「新規作成を確定」を押してください",
+      );
+      return;
+    }
+    operationRef.current = true;
+    setBusy(true);
+    retainedRequest.current = true;
+    try {
+      const summary = devinSummary.trim();
+      const firstPrompt =
+        plan.devinChild && summary
+          ? childPrompt.trim() +
+            (childPrompt.trim() ? "\n" : "") +
+            '<parent_session_context note="Summary of the session this one was started from, attached by the user\'s client. Background only; the message below is the task.">\n<summary>\n' +
+            "親セッション: " +
+            plan.parent.title +
+            "（Paseo ID: " +
+            plan.parent.id +
+            "）\n\n" +
+            summary +
+            "\n</summary>\n</parent_session_context>"
+          : childPrompt;
+      const createdId = await createChild(
+        getPaseoClient(plan.parent.host),
+        plan,
+        childTitle,
+        firstPrompt,
+        requestRef.current,
+      );
+      if (plan.devinChild)
+        save({
+          parents: {
+            ...s.parents,
+            [key(plan.parent.host, createdId)]: key(
+              plan.parent.host,
+              plan.parent.id,
+            ),
+          },
+        });
+      if (plan.independent) {
+        // Show the empty chat of the new agent, as Paseo's own "new agent" does.
+        try {
+          client?.workspaceLayout(plan.parent.workspace).open({
+            panelId: "paseo/agent",
+            params: { agentId: createdId },
+          });
+        } catch {
+          // The session exists; it can be opened from the list.
+        }
+      }
+      report(
+        plan.devinChild
+          ? "子セッションを作成しました"
+          : plan.independent
+            ? "新規セッションを作成しました"
+            : "サブエージェントを作成しました",
+        true,
+      );
+      setMenuPage("menu");
+      setPlan(null);
+      inspect("");
+    } catch (e) {
+      report(
+        "作成結果を一覧で確認してください。再送しません。" +
+          (e instanceof Error ? e.message : ""),
+      );
+    } finally {
+      operationRef.current = false;
+      setBusy(false);
+    }
+  }
+  const stateColor = (state: string) =>
+    state === "ERROR"
+      ? c.statusDanger
+      : state === "INPUT"
+        ? c.statusWarning
+        : state === "RUN" || state === "BG"
+          ? c.accent
+          : state === "TURN END" || state === "DONE"
+            ? c.statusSuccess
+            : c.foregroundMuted;
+  function isAncestor(row: Row, node?: Row) {
+    for (let p = node?.parent; p; p = p.parent) if (p === row) return true;
+    return false;
+  }
+  function render({ item: r }: { item: Row }) {
+    const a = r.item,
+      state = a?.state,
+      pin = s.pins.includes(r.key),
+      folded = closed.has(r.key);
+    // "Running / total" of everything below the row, like a sub-agent counter.
+    // Session rows count only real sub-agents (Devin child sessions are plain hierarchy);
+    // group rows count everything below them.
+    const tally = a ? r.subCounts : r.counts;
+    const total = Object.values(tally).reduce((x, y) => x + y, 0);
+    const active = (tally.RUN ?? 0) + (tally.INPUT ?? 0) + (tally.BG ?? 0);
+    const summary = total
+      ? s.showStateText
+        ? [
+            (a ? "サブ " : "") + "稼働 " + active + "/" + total,
+            tally.INPUT ? "INPUT " + tally.INPUT : "",
+            tally.ERROR ? "ERR " + tally.ERROR : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : active + "/" + total
+      : "";
+    // The sub-agents' combined state, shown as a dot right of the counter.
+    const subState = a
+      ? ["ERROR", "INPUT", "RUN", "BG", "TURN END", "DONE"].find(
+          (x) => tally[x],
+        ) || (total ? "IDLE" : "")
+      : "";
+    const subDot = (st: string) => (
+      <View
+        accessibilityLabel={"サブエージェント状態 " + st}
+        style={{
+          width: 10,
+          height: 10,
+          borderRadius: 5,
+          marginLeft: 4,
+          borderWidth: st === "IDLE" ? 1.5 : 0,
+          borderColor: stateColor(st),
+          backgroundColor: st === "IDLE" ? "transparent" : stateColor(st),
+        }}
+      />
+    );
+    const fold = () => save({ closed: toggle(s.closed, r.key) });
+    const locked =
+      !!(search || filter) ||
+      (!!rows.get(current) && !folded && isAncestor(r, rows.get(current)));
+    return (
+      <View
+        nativeID={"sbe-row-" + encodeURIComponent(r.key)}
+        style={{
+          ...line,
+          // Two-line rows (info badge on) need room; one-line rows stay compact.
+          minHeight: s.badges && a ? (s.large ? 42 : 34) : s.large ? 32 : 27,
+          marginVertical: 1,
+          paddingLeft: Math.min(60, r.depth * s.indent) + 3,
+          borderLeftWidth: 3,
+          borderLeftColor: r.key === current ? c.accent : "transparent",
+          borderRadius: 6,
+          backgroundColor:
+            r.key === current ? c.surface2 : a ? "transparent" : c.surface1,
+        }}
+      >
+        {r.children.length ? (
+          button(folded ? "▸" : "▾", fold, false, "展開切替 " + r.name, locked)
+        ) : (
+          <View style={{ width: 19 }} />
+        )}
+        {a &&
+          button(
+            selected.includes(r.key) ? "☑" : "□",
+            () => select(toggle(selected, r.key)),
+            false,
+            "選択 " + r.name,
+          )}
+        <Pressable
+          accessibilityRole="button"
+          style={{ flex: 1 }}
+          onHoverIn={() => hoverTip(r)}
+          onHoverOut={() => hoverTip(null)}
+          onPress={(event) => {
+            hoverTip(null);
+            const native = event.nativeEvent as typeof event.nativeEvent & {
+              ctrlKey?: boolean;
+              metaKey?: boolean;
+              shiftKey?: boolean;
+            };
+            if (a && (native.ctrlKey || native.metaKey || native.shiftKey)) {
+              if (native.shiftKey && choiceAnchor.current) {
+                const start = data.findIndex(
+                    (x) => x.key === choiceAnchor.current,
+                  ),
+                  end = data.findIndex((x) => x.key === r.key);
+                if (start >= 0 && end >= 0)
+                  select([
+                    ...new Set([
+                      ...selected,
+                      ...data
+                        .slice(Math.min(start, end), Math.max(start, end) + 1)
+                        .filter((x) => x.item)
+                        .map((x) => x.key),
+                    ]),
+                  ]);
+              } else select(toggle(selected, r.key));
+              choiceAnchor.current = r.key;
+              return;
+            }
+            if (a) open(r);
+            else
+              showMenu(
+                r,
+                native as unknown as { clientX?: number; clientY?: number },
+              );
+          }}
+        >
+          <Text
+            numberOfLines={1}
+            style={{
+              ...label,
+              fontWeight: a ? "400" : "700",
+              fontSize: a ? ink.body : ink.title,
+              opacity: a && !r.match ? 0.6 : 1,
+            }}
+          >
+            {a?.hidden ? "非表示 · " : ""}
+            {pin ? "★ " : ""}
+            {r.warning ? "⚠ " : ""}
+            {s.locks.includes(r.key) ||
+            (a &&
+              a.host === protectionHostId &&
+              protectionSettings.status === "ready" &&
+              protectionSettings.values.ids.includes(a.id))
+              ? "◇ "
+              : ""}
+            {r.name}
+          </Text>
+          {s.badges && a && (
+            <Text
+              numberOfLines={1}
+              style={{ fontSize: ink.tiny, color: c.foregroundMuted }}
+            >
+              {[
+                a.parent ? "サブ" : r.parent?.item ? "子" : "ルート",
+                a.provider,
+                a.model,
+                a.thinking,
+                a.branch,
+                a.lastActivityAt
+                  ? "活動 " + new Date(a.lastActivityAt).toLocaleString()
+                  : undefined,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </Text>
+          )}
+        </Pressable>
+        {state && (
+          <View
+            accessibilityLabel={"状態 " + state}
+            style={{ ...line, marginLeft: 4, gap: 4 }}
+          >
+            <View
+              style={{
+                width: 10,
+                height: 10,
+                borderRadius: 5,
+                borderWidth:
+                  state === "UNKNOWN" || state === "CLOSED" ? 1.5 : 0,
+                borderColor: stateColor(state),
+                backgroundColor:
+                  state === "UNKNOWN" || state === "CLOSED"
+                    ? "transparent"
+                    : stateColor(state),
+              }}
+            />
+            {s.showStateText && (
+              <Text
+                style={{
+                  fontSize: ink.tiny,
+                  fontWeight: "700",
+                  color: stateColor(state),
+                }}
+              >
+                {state}
+              </Text>
+            )}
+          </View>
+        )}
+        {!!summary && (
+          <Text
+            style={{
+              fontSize: ink.tiny,
+              color: c.foregroundMuted,
+              backgroundColor: c.surface2,
+              borderRadius: 8,
+              paddingHorizontal: 6,
+              marginLeft: 4,
+              overflow: "hidden",
+            }}
+          >
+            {summary}
+          </Text>
+        )}
+        {!!subState && subDot(subState)}
+        {!a && !!templateFor(r) && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={"新規セッション " + r.name}
+            onPress={() => {
+              if (operationRef.current) return;
+              startNative(r);
+            }}
+            style={{ paddingHorizontal: 6, paddingVertical: 4 }}
+          >
+            <Text style={{ ...label, fontWeight: "700", color: c.accent }}>
+              ＋
+            </Text>
+          </Pressable>
+        )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={"詳細 " + r.name}
+          onPress={(event) => {
+            if (operationRef.current) return;
+            if (detail === r.key && menuPage === "menu") closeMenu();
+            else
+              showMenu(
+                r,
+                event.nativeEvent as unknown as {
+                  clientX?: number;
+                  clientY?: number;
+                },
+              );
+          }}
+          style={{ paddingHorizontal: 6, paddingVertical: 4 }}
+        >
+          <Text style={{ ...label, fontWeight: "700" }}>⋯</Text>
+        </Pressable>
+      </View>
+    );
+  }
+  return (
+    <View
+      ref={rootRef as never}
+      onLayout={(e) =>
+        setRootSize({
+          w: e.nativeEvent.layout.width,
+          h: e.nativeEvent.layout.height,
+        })
+      }
+      style={{ flex: 1, paddingHorizontal: 8, backgroundColor: c.surface0 }}
+    >
+      <Text
+        style={{
+          fontSize: ink.small,
+          color: c.statusWarning,
+          backgroundColor: c.surface1,
+          borderLeftWidth: 3,
+          borderLeftColor: c.statusWarning,
+          borderRadius: 6,
+          paddingHorizontal: 8,
+          paddingVertical: 5,
+          marginTop: 6,
+          marginBottom: 4,
+        }}
+      >
+        {!tabs
+          ? "タブ保護なし"
+          : tabs.conflict()
+            ? "Safe Tabs と競合中。併用不可"
+            : tabs.problem() || "会話タブの × は非表示・一覧から再表示"}
+      </Text>
+      <View style={line}>
+        <TextInput
+          accessibilityLabel="検索"
+          placeholder="プロジェクト / セッション / ID"
+          placeholderTextColor={c.foregroundMuted}
+          value={search}
+          onChangeText={find}
+          style={{
+            ...label,
+            flex: 1,
+            height: 34,
+            backgroundColor: c.surface1,
+            borderWidth: 1,
+            borderColor: c.surface2,
+            borderRadius: 8,
+            paddingHorizontal: 10,
+          }}
+        />
+        {button(
+          s.workspace ? "WS" : "PJ",
+          () => save({ workspace: !s.workspace }),
+          s.workspace,
+          "階層切替",
+        )}
+        {button("Aa", () => save({ large: !s.large }), s.large, "文字と行高")}
+      </View>
+      {caption("状態フィルタ")}
+      <View style={{ ...line, flexWrap: "wrap" }}>
+        {[
+          "RUN",
+          "INPUT",
+          "ERROR",
+          "BG",
+          "UNKNOWN",
+          "TURN END",
+          "IDLE",
+          "CLOSED",
+          "ARCHIVED",
+        ].map((k) => {
+          const count = nodes.filter((r) => r.item?.state === k).length;
+          return chip(
+            (k === "UNKNOWN" ? "?" : k) + " " + count,
+            () => show(filter === k ? "" : k),
+            filter === k,
+            stateColor(k),
+            (k === "UNKNOWN" ? "?" : k) + " " + count,
+            count === 0,
+          );
+        })}
+      </View>
+      {(filter === "MARK" || nodes.some((r) => r.item?.hidden)) && (
+        <View style={line}>
+          {chip(
+            "非表示 " + nodes.filter((r) => r.item?.hidden).length,
+            () => show(filter === "MARK" ? "" : "MARK"),
+            filter === "MARK",
+            c.statusWarning,
+          )}
+          <Text style={{ ...hint, flex: 1 }}>一覧から再表示できます</Text>
+        </View>
+      )}
+      {caption("ツール")}
+      <View style={{ ...line, flexWrap: "wrap" }}>
+        {chip(
+          archiveVisible ? "保管一覧を隠す" : "保管一覧を表示",
+          () =>
+            archiveVisible ? setArchiveVisible(false) : void loadArchived(),
+          archiveVisible,
+          c.accent,
+        )}
+        {archiveVisible &&
+          chip("更新", () => void loadArchived(), false, c.accent)}
+        {chip(
+          devinBusy ? "Devin 同期中…" : "Devin 同期",
+          () => void refreshDevin(),
+          false,
+          c.accent,
+        )}
+        {chip(
+          "表示設定",
+          () => setOptionsOpen(!optionsOpen),
+          optionsOpen,
+          c.accent,
+        )}
+        {chip(
+          "本文検索",
+          () => {
+            setGlobalHistoryOpen(!globalHistoryOpen);
+            setGlobalMatches([]);
+          },
+          globalHistoryOpen,
+          c.accent,
+        )}
+      </View>
+      {!!devin && (
+        <Text
+          style={{
+            ...hint,
+            color: devin.available ? c.foregroundMuted : c.statusWarning,
+          }}
+        >
+          {devin.available
+            ? "Devin 同期: フォルダ " +
+              Object.keys(devinMaps.folders).length +
+              "件・親子 " +
+              Object.keys(devinMaps.parents).length +
+              "件を反映"
+            : "Devin 同期できません: " + (devin.reason ?? "不明")}
+        </Text>
+      )}
+      {globalHistoryOpen && (
+        <View style={card}>
+          <TextInput
+            accessibilityLabel="横断本文検索"
+            placeholder="選択または表示中の最大10件"
+            value={globalQuery}
+            onChangeText={setGlobalQuery}
+            style={label}
+          />
+          {button(
+            "検索実行",
+            () => void searchBodies(),
+            false,
+            "検索実行",
+            busy,
+          )}
+          {globalMatches.map((m) => (
+            <Pressable
+              key={m.key}
+              onPress={() => {
+                const row = rows.get(m.key);
+                if (row) open(row);
+              }}
+            >
+              <Text style={label}>
+                {m.title} · {m.count}件
+              </Text>
+              <Text numberOfLines={2} style={hint}>
+                {m.preview}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+      {optionsOpen && (
+        <View
+          style={{
+            ...card,
+            borderLeftWidth: 3,
+            borderLeftColor: c.accent,
+            backgroundColor: c.surface1,
+          }}
+        >
+          <Text style={{ ...label, fontWeight: "700", fontSize: ink.title }}>
+            表示設定
+          </Text>
+          <Text style={hint}>
+            この端末のサイドバー表示のみを変更します。セッションには作用しません。
+          </Text>
+          {caption("表示")}
+          <View style={{ ...line, flexWrap: "wrap" }}>
+            {button(
+              s.badges ? "情報バッジ ON" : "情報バッジ OFF",
+              () => save({ badges: !s.badges }),
+              s.badges,
+            )}
+            {button(
+              s.showStateText ? "状態文字 ON" : "状態文字 OFF",
+              () => save({ showStateText: !s.showStateText }),
+              s.showStateText,
+            )}
+            {button("字下げ −", () =>
+              save({ indent: Math.max(8, s.indent - 2) }),
+            )}
+            {button("字下げ ＋", () =>
+              save({ indent: Math.min(24, s.indent + 2) }),
+            )}
+          </View>
+          {caption("動作")}
+          <View style={{ ...line, flexWrap: "wrap" }}>
+            {button(
+              s.autoOpen
+                ? "サブエージェント自動タブ ON"
+                : "サブエージェント自動タブ OFF",
+              () => save({ autoOpen: !s.autoOpen }),
+              s.autoOpen,
+            )}
+            {button(
+              s.byActivity ? "最終実行順 ON" : "最終実行順 OFF",
+              () => save({ byActivity: !s.byActivity }),
+              s.byActivity,
+            )}
+            {button(
+              s.syncTabOrder ? "タブ順同期 ON" : "タブ順同期 OFF",
+              () => save({ syncTabOrder: !s.syncTabOrder }),
+              s.syncTabOrder,
+            )}
+          </View>
+        </View>
+      )}
+      {!!error && (
+        <Text
+          style={{
+            ...label,
+            color: noteOk ? c.statusSuccess : c.statusDanger,
+            borderLeftWidth: 3,
+            borderLeftColor: noteOk ? c.statusSuccess : c.statusDanger,
+            backgroundColor: c.surface1,
+            borderRadius: 6,
+            padding: 6,
+            marginVertical: 3,
+          }}
+        >
+          {error}
+        </Text>
+      )}
+      {settings.status !== "ready" || settings.saveError ? (
+        <Text style={{ ...label, color: c.statusWarning }}>
+          設定未取得・保存不可 {settings.saveError}
+        </Text>
+      ) : null}
+      {tip && !(d && menuPage === "menu") && (
+        <View
+          pointerEvents="none"
+          style={{
+            pointerEvents: "none",
+            position: "absolute",
+            zIndex: 60,
+            left: Math.max(4, Math.min(tip.x, rootSize.w - 12 - 260)),
+            top: Math.min(tip.y, rootSize.h - 40),
+            maxWidth: Math.min(260, rootSize.w - 8),
+            backgroundColor: c.surface2,
+            borderWidth: 1,
+            borderColor: c.accent,
+            borderRadius: 6,
+            paddingHorizontal: 8,
+            paddingVertical: 5,
+          }}
+        >
+          <Text
+            style={{
+              color: c.foreground,
+              fontSize: ink.small,
+              pointerEvents: "none",
+            }}
+          >
+            {tip.text}
+          </Text>
+        </View>
+      )}
+      {d && !review && menuPage === "menu" && (
+        <>
+          <Pressable
+            accessibilityLabel="背景"
+            onPress={closeMenu}
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              zIndex: 40,
+            }}
+          />
+          <View
+            nativeID="sbe-menu"
+            onLayout={(e) => setMenuH(e.nativeEvent.layout.height)}
+            style={{
+              ...card,
+              position: "absolute",
+              zIndex: 50,
+              width: 232,
+              left: Math.max(4, Math.min(menuAt?.x ?? 16, rootSize.w - 240)),
+              top: Math.max(
+                4,
+                Math.min(menuAt?.y ?? 90, rootSize.h - menuH - 4),
+              ),
+              maxHeight: rootSize.h - 8,
+              backgroundColor: c.surface1,
+              borderColor: c.accent,
+              padding: 4,
+              shadowColor: "#000",
+              shadowOpacity: 0.35,
+              shadowRadius: 12,
+              shadowOffset: { width: 0, height: 4 },
+              elevation: 8,
+            }}
+          >
+            <View style={{ ...line, paddingHorizontal: 8, paddingVertical: 4 }}>
+              <Text
+                numberOfLines={1}
+                style={{
+                  ...label,
+                  fontWeight: "700",
+                  fontSize: ink.title,
+                  flex: 1,
+                }}
+              >
+                {d.name}
+              </Text>
+              {button("×", closeMenu, false, "メニューを閉じる", busy)}
+            </View>
+            {menuRule("top")}
+            <ScrollView keyboardShouldPersistTaps="handled">
+              {d.item && [
+                menuItem(
+                  "開く",
+                  () => {
+                    open(d);
+                    closeMenu();
+                  },
+                  "同じ会話を開く",
+                ),
+                tabs &&
+                  active.workspace?.hostId === d.item.host &&
+                  active.workspace.id === d.item.workspace &&
+                  !d.item.hidden &&
+                  menuItem("タブを隠す", () => {
+                    tabs.hide(d.item?.id);
+                    closeMenu();
+                  }),
+                menuItem(
+                  "サブエージェントを作成",
+                  () => void startChild(d),
+                  "サブエージェントを作成",
+                  busy ||
+                    !!d.warning ||
+                    d.item.helper ||
+                    !online.has(d.item.host) ||
+                    d.item.state === "UNKNOWN",
+                ),
+                menuRule("a"),
+              ]}
+              {!d.item &&
+                menuItem(
+                  "新規エージェント（Paseo標準画面）",
+                  () => {
+                    closeMenu();
+                    startNative(d);
+                  },
+                  "新規エージェント",
+                  busy || !templateFor(d),
+                )}
+              {!d.item &&
+                menuItem(
+                  "新規セッション（簡易ダイアログ）",
+                  () => void startNew(d),
+                  "新規セッションを開始",
+                  busy || !templateFor(d),
+                )}
+              {d.item &&
+                d.item.state === "CLOSED" &&
+                !d.item.archived &&
+                menuItem(
+                  "セッションを再開",
+                  () => void resumeRow(d),
+                  "セッションを再開",
+                  busy || !online.has(d.item.host),
+                )}
+              {menuItem(
+                d.item ? "名前を変更" : "表示名・グループ",
+                () => {
+                  setAlias(d.name);
+                  setGroupName(s.groups[d.key] ?? "");
+                  setMenuPage("rename");
+                },
+                d.item ? "名前を変更" : "表示名・グループ",
+              )}
+              {d.item &&
+                menuItem(
+                  targetsOf(d).length > 1
+                    ? "選択中の" + targetsOf(d).length + "件をフォルダへ移動"
+                    : "フォルダへ移動",
+                  () => {
+                    setNewFolder("");
+                    setMenuPage("folder");
+                  },
+                  "フォルダへ移動",
+                )}
+              {d.item &&
+                menuItem(
+                  "親（分岐元）を設定",
+                  () => {
+                    setParentQuery("");
+                    setMenuPage("parent");
+                  },
+                  "親を設定",
+                )}
+              {menuItem(
+                s.pins.includes(d.key) ? "ピン解除" : "ピン留め",
+                () => {
+                  save({ pins: toggle(s.pins, d.key) });
+                  closeMenu();
+                },
+                s.pins.includes(d.key) ? "ピン解除" : "ピン留め",
+                false,
+                "normal",
+                s.pins.includes(d.key),
+              )}
+              {d.item &&
+                menuItem(
+                  s.locks.includes(d.key) ? "保護解除" : "端末で保護",
+                  () => {
+                    save({ locks: toggle(s.locks, d.key) });
+                    closeMenu();
+                  },
+                  s.locks.includes(d.key) ? "保護解除" : "端末で保護",
+                  false,
+                  "normal",
+                  s.locks.includes(d.key),
+                )}
+              {d.item &&
+                d.item.host === protectionHostId &&
+                protectionSettings.status === "ready" &&
+                menuItem(
+                  protectionSettings.values.ids.includes(d.item.id)
+                    ? "ホスト保護解除"
+                    : "ホストで保護",
+                  () => {
+                    if (protectionSettings.status === "ready")
+                      void protectionSettings.save(
+                        {
+                          ids: toggle(
+                            protectionSettings.values.ids,
+                            d.item!.id,
+                          ),
+                        },
+                        protectionSettings.revision,
+                      );
+                    closeMenu();
+                  },
+                  "ホスト保護切替",
+                  protectionSettings.saving,
+                  "normal",
+                  protectionSettings.values.ids.includes(d.item.id),
+                )}
+              {menuRule("b")}
+              {menuItem("詳細", () => setMenuPage("details"))}
+              {menuItem("上へ", () => moveRow(d, -1))}
+              {menuItem("下へ", () => moveRow(d, 1))}
+              {d.item && menuItem("会話履歴", () => void startHistory(d))}
+              {d.item?.provider === "devin-acp" &&
+                !d.item.archived &&
+                menuItem(
+                  "Devin 子セッションを作成",
+                  () => void startDevinChild(d),
+                  "Devin 子セッションを作成",
+                  busy || !online.has(d.item.host),
+                )}
+              {d.item?.archived &&
+                menuItem("復元画面を開く", () => void restoreView(d))}
+              {d.item && [
+                menuRule("c"),
+                menuItem(
+                  "アーカイブ",
+                  () => void startLifecycle(d, "archive"),
+                  "アーカイブ",
+                  false,
+                  "danger",
+                ),
+                menuItem(
+                  "完全削除",
+                  () => void startLifecycle(d, "delete"),
+                  "完全削除",
+                  false,
+                  "danger",
+                ),
+              ]}
+            </ScrollView>
+          </View>
+        </>
+      )}
+      {d && !review && menuPage !== "menu" && (
+        <View
+          style={{
+            ...card,
+            borderTopWidth: 3,
+            borderTopColor: c.accent,
+            // Pages (details, new session, summary) float over the list at full size
+            // instead of being squeezed above it; a long page scrolls inside the card.
+            position: "absolute",
+            zIndex: 50,
+            top: 4,
+            left: 4,
+            right: 4,
+            maxHeight: Math.max(220, rootSize.h - 8),
+            backgroundColor: c.surface1,
+            shadowColor: "#000",
+            shadowOpacity: 0.35,
+            shadowRadius: 12,
+            shadowOffset: { width: 0, height: 4 },
+            elevation: 8,
+          }}
+        >
+          <ScrollView keyboardShouldPersistTaps="handled">
+            <View style={line}>
+              <Text
+                selectable
+                style={{
+                  ...label,
+                  fontWeight: "700",
+                  fontSize: ink.title,
+                  flex: 1,
+                }}
+              >
+                {menuPage === "rename" ? "名前を変更" : d.name}
+              </Text>
+              {button("×", closeMenu, false, "メニューを閉じる", busy)}
+            </View>
+            {menuPage === "folder" && d.item && (
+              <>
+                <Text style={hint}>
+                  {targetsOf(d).length > 1
+                    ? "選択中の" + targetsOf(d).length + "件を"
+                    : "このセッションを"}
+                  フォルダで分類します（この端末の表示のみ。サブエージェントも同じフォルダに入ります）。Devin
+                  のフォルダは自動で反映され、ここで選ぶとこの端末の表示だけ上書きします。
+                </Text>
+                <View style={{ ...line, flexWrap: "wrap" }}>
+                  {[...new Set(Object.values(allFolders))]
+                    .sort()
+                    .map((f) =>
+                      button(
+                        f,
+                        () => moveToFolder(d, f),
+                        allFolders[d.key] === f,
+                        "フォルダ " + f,
+                      ),
+                    )}
+                </View>
+                <TextInput
+                  accessibilityLabel="新しいフォルダ名"
+                  placeholder="新しいフォルダ名"
+                  placeholderTextColor={c.foregroundMuted}
+                  value={newFolder}
+                  onChangeText={setNewFolder}
+                  onSubmitEditing={() =>
+                    newFolder.trim() && moveToFolder(d, newFolder.trim())
+                  }
+                  style={{ ...label, ...field }}
+                />
+                <View style={{ ...line, marginTop: 4 }}>
+                  {button(
+                    "作成して移動",
+                    () => moveToFolder(d, newFolder.trim()),
+                    true,
+                    "作成して移動",
+                    !newFolder.trim(),
+                  )}
+                  {button(
+                    "フォルダから外す",
+                    () => moveToFolder(d, ""),
+                    false,
+                    "フォルダから外す",
+                    !targetsOf(d).some((k) => s.folders[k]),
+                  )}
+                  {button("キャンセル", () => closeMenu())}
+                </View>
+              </>
+            )}
+            {menuPage === "parent" && d.item && (
+              <>
+                <Text style={hint}>
+                  階層表示の親にするセッションを選びます（Devin
+                  の分岐元など）。同じ Host のセッションのみ。
+                </Text>
+                <TextInput
+                  accessibilityLabel="親の検索"
+                  placeholder="セッション名で検索"
+                  placeholderTextColor={c.foregroundMuted}
+                  value={parentQuery}
+                  onChangeText={setParentQuery}
+                  autoFocus
+                  style={{ ...label, ...field }}
+                />
+                {nodes
+                  .filter(
+                    (r) =>
+                      r.item &&
+                      r.item.host === d.item!.host &&
+                      r.key !== d.key &&
+                      !r.item.archived &&
+                      !isAncestor(d, r) &&
+                      r.name.toLowerCase().includes(parentQuery.toLowerCase()),
+                  )
+                  .slice(0, 8)
+                  .map((r) =>
+                    button(
+                      r.name,
+                      () => setParent(d, r.key),
+                      s.parents[d.key] === r.key,
+                      "親 " + r.key,
+                    ),
+                  )}
+                <View style={{ ...line, marginTop: 4 }}>
+                  {button(
+                    "親の指定を解除",
+                    () => setParent(d, ""),
+                    false,
+                    "親の指定を解除",
+                    !targetsOf(d).some((k) => s.parents[k]),
+                  )}
+                  {button("キャンセル", () => closeMenu())}
+                </View>
+              </>
+            )}
+            {menuPage === "rename" && (
+              <>
+                <TextInput
+                  accessibilityLabel="表示名"
+                  autoFocus
+                  selectTextOnFocus
+                  value={alias}
+                  onChangeText={setAlias}
+                  onSubmitEditing={() => commitRename(d)}
+                  onKeyPress={(e) => {
+                    if ((e.nativeEvent as { key?: string }).key === "Escape")
+                      closeMenu();
+                  }}
+                  style={{ ...label, ...field }}
+                />
+                {!d.item && (
+                  <>
+                    <Text style={{ ...hint, marginTop: 6 }}>グループ名</Text>
+                    <TextInput
+                      accessibilityLabel="グループ名"
+                      placeholder="グループ名（空でなし）"
+                      placeholderTextColor={c.foregroundMuted}
+                      value={groupName}
+                      onChangeText={setGroupName}
+                      onSubmitEditing={() => commitRename(d)}
+                      style={{ ...label, ...field }}
+                    />
+                  </>
+                )}
+                <View style={{ ...line, marginTop: 4 }}>
+                  {button("保存", () => commitRename(d), true)}
+                  {button("キャンセル", () => closeMenu())}
+                </View>
+                <Text style={hint}>
+                  空にすると元の名前に戻ります（この端末の表示のみ）。
+                </Text>
+              </>
+            )}
+            {menuPage === "history" && (
+              <>
+                <Text style={label}>
+                  {busy
+                    ? "履歴取得中"
+                    : history
+                      ? history.messages.length +
+                        "件の会話" +
+                        (history.truncated ? "（上限・部分履歴）" : "")
+                      : "取得不可"}
+                </Text>
+                {history && (
+                  <>
+                    <TextInput
+                      accessibilityLabel="会話本文検索"
+                      placeholder="メッセージを検索"
+                      value={bodyQuery}
+                      onChangeText={setBodyQuery}
+                      style={{
+                        ...label,
+                        ...field,
+                      }}
+                    />
+                    <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+                      取得したユーザー・アシスタントの本文を端末内で検索します。
+                    </Text>
+                    {bodyQuery.trim() &&
+                      history.messages
+                        .filter((m) =>
+                          m.text
+                            .toLowerCase()
+                            .includes(bodyQuery.toLowerCase()),
+                        )
+                        .slice(0, 5)
+                        .map((m) => (
+                          <Text
+                            key={m.seq}
+                            numberOfLines={3}
+                            style={{ ...label, marginVertical: 3 }}
+                          >
+                            {m.role}: {m.text}
+                          </Text>
+                        ))}
+                    <View style={line}>
+                      {button("MD保存", () =>
+                        downloadText(
+                          d.name,
+                          exportText(d.name, d.item!.id, history, "md"),
+                          "md",
+                        ),
+                      )}
+                      {button("JSON保存", () =>
+                        downloadText(
+                          d.name,
+                          exportText(d.name, d.item!.id, history, "json"),
+                          "json",
+                        ),
+                      )}
+                    </View>
+                  </>
+                )}
+                {button(
+                  "戻る",
+                  () => {
+                    setHistory(null);
+                    closeMenu();
+                  },
+                  false,
+                  "戻る",
+                  busy,
+                )}
+              </>
+            )}
+            {menuPage === "details" && (
+              <>
+                {d.item &&
+                  [
+                    ["状態", d.item.state],
+                    ["Host", d.item.host],
+                    ["Agent ID", d.item.id],
+                    ["フォルダ", d.item.cwd],
+                    ["Project", d.item.project],
+                    ["Workspace", d.item.workspace],
+                    ["ブランチ", d.item.branch],
+                    ["実行情報", d.item.info],
+                  ].map(([name, value]) => (
+                    <View key={name} style={{ marginBottom: 5 }}>
+                      <Text
+                        style={{
+                          color: c.foregroundMuted,
+                          fontSize: ink.small,
+                        }}
+                      >
+                        {name}
+                      </Text>
+                      <Text selectable style={label}>
+                        {value ?? "未取得"}
+                      </Text>
+                    </View>
+                  ))}
+                {!!d.warning && (
+                  <Text style={{ color: c.statusWarning }}>{d.warning}</Text>
+                )}
+                {d.links.map((l) =>
+                  button("↗ " + l.name, () => open(l), false, l.key),
+                )}
+                {button("閉じる", closeMenu)}
+              </>
+            )}
+            {menuPage === "fork" && (
+              <ScrollView
+                style={{ maxHeight: 400 }}
+                keyboardShouldPersistTaps="handled"
+              >
+                <Text style={{ ...label, fontWeight: "600" }}>
+                  Devin Native Fork
+                </Text>
+                {!forkSource ? (
+                  <Text style={label}>
+                    {busy
+                      ? "親を確認中…"
+                      : "未保管の停止済みDevinセッションのみ対応します。"}
+                  </Text>
+                ) : (
+                  <>
+                    <Text style={label}>分岐元: {forkSource.title}</Text>
+                    <Text selectable style={{ ...label, fontSize: 12 }}>
+                      作業フォルダ: {forkSource.cwd}
+                    </Text>
+                    <Text style={label}>
+                      1. 対象Hostで Devin CLI を作業フォルダから開く
+                    </Text>
+                    <Text
+                      selectable
+                      style={{
+                        ...label,
+                        ...field,
+                      }}
+                    >
+                      devin --resume {forkSource.parentNativeId}
+                    </Text>
+                    <Text style={label}>
+                      2. /fork または /fork [step] を実行し、分岐した会話を
+                      /exit で閉じる。
+                    </Text>
+                    <Text
+                      selectable
+                      style={{
+                        ...label,
+                        ...field,
+                      }}
+                    >
+                      devin list --format json
+                    </Text>
+                    <Text style={label}>
+                      3.
+                      新しく分岐したIDを確認して入力する。元セッションのIDは利用しない。
+                    </Text>
+                    <TextInput
+                      accessibilityLabel="Devin 分岐先ID"
+                      placeholder="分岐先のネイティブID"
+                      placeholderTextColor={c.foregroundMuted}
+                      value={forkId}
+                      onChangeText={(v) => {
+                        setForkId(v);
+                        setForkPlan(null);
+                      }}
+                      editable={!busy}
+                      style={{
+                        ...label,
+                        ...field,
+                      }}
+                    />
+                    {button(
+                      forkConfirmed
+                        ? "☑ 分岐済み・CLI終了確認"
+                        : "□ 分岐済み・CLI終了確認",
+                      () => {
+                        setForkConfirmed(!forkConfirmed);
+                        setForkPlan(null);
+                      },
+                      forkConfirmed,
+                      "分岐済み・CLI終了確認",
+                      busy,
+                    )}
+                    {button(
+                      "分岐先を確認",
+                      () => void planNativeFork(),
+                      false,
+                      "分岐先を確認",
+                      busy || !forkConfirmed || !forkId,
+                    )}
+                    {forkPlan && (
+                      <>
+                        <Text style={{ color: c.statusWarning, fontSize: 12 }}>
+                          新規Devinセッションを同じWorkspaceのサブエージェントとして取り込みます。Provider
+                          の再開処理が実行されます。確認は60秒有効です。
+                        </Text>
+                        <TextInput
+                          accessibilityLabel="Fork確認文字"
+                          placeholder="FORK"
+                          placeholderTextColor={c.foregroundMuted}
+                          value={forkText}
+                          onChangeText={setForkText}
+                          editable={!busy}
+                          style={{
+                            ...label,
+                            ...field,
+                          }}
+                        />
+                        {button(
+                          "Native Fork を登録",
+                          () => void registerNativeFork(),
+                          true,
+                          "Native Fork を登録",
+                          busy || forkText !== "FORK",
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+                {button(
+                  "戻る",
+                  () => {
+                    setForkPlan(null);
+                    setForkSource(null);
+                    setMenuPage("menu");
+                  },
+                  false,
+                  "戻る",
+                  busy,
+                )}
+              </ScrollView>
+            )}
+            {menuPage === "child" && plan && (
+              <>
+                <Text style={{ ...label, fontWeight: "700" }}>
+                  {plan.devinChild
+                    ? "Devin 子セッション"
+                    : plan.independent
+                      ? "新規セッション（親なし）"
+                      : "サブエージェント"}
+                </Text>
+                <Text style={label}>
+                  {plan.devinChild
+                    ? "親: "
+                    : plan.independent
+                      ? "設定の元: "
+                      : "親: "}
+                  {plan.parent.title}
+                </Text>
+                <Text style={hint}>
+                  {plan.parent.projectName ?? plan.parent.project} ·{" "}
+                  {plan.parent.branch ?? plan.parent.workspace}
+                </Text>
+                {!!plan.parent.cwd && (
+                  <Text selectable style={hint}>
+                    フォルダ: {plan.parent.cwd}
+                  </Text>
+                )}
+                {plan.independent ? (
+                  <>
+                    {caption("Provider")}
+                    <View style={{ ...line, flexWrap: "wrap" }}>
+                      {(choices?.providers.length
+                        ? choices.providers
+                        : [plan.provider]
+                      ).map((p) =>
+                        chip(
+                          p,
+                          () => pickProvider(p),
+                          p === plan.provider,
+                          c.accent,
+                        ),
+                      )}
+                    </View>
+                    {caption("Model")}
+                    {!choices ? (
+                      <Text style={hint}>読み込み中…</Text>
+                    ) : (
+                      <ScrollView style={{ maxHeight: 110 }}>
+                        <View style={{ ...line, flexWrap: "wrap" }}>
+                          {choices.models.map((m) =>
+                            chip(
+                              m.label,
+                              () => pickModel(m.id),
+                              m.id === plan.model,
+                              c.accent,
+                            ),
+                          )}
+                        </View>
+                      </ScrollView>
+                    )}
+                    {!!choices?.note && (
+                      <Text style={{ ...hint, color: c.statusWarning }}>
+                        {choices.note}
+                      </Text>
+                    )}
+                    {!!choices?.models.find((m) => m.id === plan.model)
+                      ?.thinking.length && (
+                      <>
+                        {caption("思考の深さ")}
+                        <View style={{ ...line, flexWrap: "wrap" }}>
+                          {choices!.models
+                            .find((m) => m.id === plan.model)!
+                            .thinking.map((t) =>
+                              chip(
+                                t.label,
+                                () => setPlan({ ...plan, thinking: t.id }),
+                                t.id === plan.thinking,
+                                c.accent,
+                              ),
+                            )}
+                        </View>
+                      </>
+                    )}
+                    {!!choices?.modes.length && (
+                      <>
+                        {caption("モード")}
+                        <View style={{ ...line, flexWrap: "wrap" }}>
+                          {choices.modes.map((m) =>
+                            chip(
+                              m.label,
+                              () => setPlan({ ...plan, mode: m.id }),
+                              m.id === plan.mode,
+                              c.accent,
+                            ),
+                          )}
+                        </View>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <Text style={label}>
+                      Provider / Model: {plan.provider} / {plan.model}
+                    </Text>
+                    <Text style={label}>
+                      Mode: {plan.mode ?? "既定"} · Thinking:{" "}
+                      {plan.thinking ?? "既定"}
+                    </Text>
+                  </>
+                )}
+                <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+                  {plan.devinChild
+                    ? "親の要約を引き継ぐ新しいセッションを作ります（Devin の「新しい子セッション」と同じ形式）。サブエージェントではなく、ツリーでは親の下に並びます。"
+                    : plan.independent
+                      ? "新しい空のエージェントを、この Project の作業フォルダで作ります。指示を空にすれば、会話画面だけが開きます。"
+                      : "新規会話。ホストの既定のProvider設定が使用されます。指示を入力すると実行・課金が開始される場合があります。"}
+                </Text>
+                {plan.devinChild && (
+                  <>
+                    {caption("親の要約")}
+                    <Text style={hint}>
+                      ページを開くと自動で作成します（「親の要約を作成」で作り直し）。Devin 標準と同じ方式で、親の会話を読み取り、要約専用の別セッションで要約します（親には何も送りません。要約1回分のモデル利用が発生し、数十秒かかります）。自分で書いても、空のままでも作成できます。
+                    </Text>
+                    <View style={line}>
+                      {button(
+                        summaryBusy ? "要約を作成中…" : "親の要約を作成",
+                        () => void fetchSummary(),
+                        false,
+                        "親の要約を作成",
+                        busy || summaryBusy,
+                        "primary",
+                      )}
+                      {!!devinSummary && (
+                        <Text style={hint}>{devinSummary.length} 文字</Text>
+                      )}
+                    </View>
+                    <TextInput
+                      accessibilityLabel="親の要約"
+                      placeholder="要約（任意。ここに書いた内容を最初のメッセージに添付します）"
+                      placeholderTextColor={c.foregroundMuted}
+                      value={devinSummary}
+                      onChangeText={setDevinSummary}
+                      multiline
+                      style={{
+                        ...label,
+                        ...field,
+                        minHeight: 90,
+                        maxHeight: 220,
+                        marginTop: 4,
+                      }}
+                      editable={!busy && !summaryBusy}
+                    />
+                  </>
+                )}
+                <TextInput
+                  accessibilityLabel="サブエージェント名"
+                  placeholder="セッション名（任意）"
+                  placeholderTextColor={c.foregroundMuted}
+                  value={childTitle}
+                  onChangeText={setChildTitle}
+                  style={{
+                    ...label,
+                    ...field,
+                    marginTop: 4,
+                  }}
+                  editable={!busy}
+                />
+                <TextInput
+                  accessibilityLabel="サブエージェントの指示"
+                  placeholder={
+                    plan.devinChild
+                      ? "子セッションで行うこと（最初の指示）"
+                      : "最初の指示（任意）"
+                  }
+                  placeholderTextColor={c.foregroundMuted}
+                  value={childPrompt}
+                  onChangeText={setChildPrompt}
+                  multiline
+                  style={{
+                    ...label,
+                    ...field,
+                    minHeight: 48,
+                    marginTop: 4,
+                  }}
+                  editable={!busy}
+                />
+                <View style={line}>
+                  {button("キャンセル", closeMenu, false, "キャンセル", busy)}
+                  {button(
+                    busy
+                      ? "作成中…"
+                      : plan.independent
+                        ? "新規作成を確定"
+                        : "作成を確定",
+                    () => void confirmChild(),
+                    true,
+                    plan.independent ? "新規作成を確定" : "作成を確定",
+                    busy ||
+                      summaryBusy ||
+                      retainedRequest.current ||
+                      (plan.independent && !plan.model),
+                  )}
+                </View>
+              </>
+            )}
+            {(menuPage === "delete" || menuPage === "archive") && (
+              <>
+                <Text style={{ color: c.statusWarning, fontWeight: "600" }}>
+                  {lifecyclePlan
+                    ? "操作確認"
+                    : busy
+                      ? "確認中…"
+                      : "操作できません"}
+                </Text>
+                <Text
+                  style={{
+                    ...label,
+                    fontWeight: "700",
+                    color:
+                      menuPage === "delete" ? c.statusDanger : c.foreground,
+                  }}
+                >
+                  {menuPage === "delete"
+                    ? "完全削除（復元不可）"
+                    : "アーカイブ"}
+                </Text>
+                <Text selectable style={{ ...label, fontSize: 12 }}>
+                  {d.item?.host} / {d.item?.id}
+                </Text>
+                {blocked && (
+                  <>
+                    <Text
+                      style={{
+                        color: c.statusDanger,
+                        fontSize: ink.small,
+                        borderLeftWidth: 3,
+                        borderLeftColor: c.statusDanger,
+                        paddingLeft: 6,
+                        marginVertical: 4,
+                      }}
+                    >
+                      {blocked.message}
+                    </Text>
+                    {!!blocked.tabIds.length &&
+                      menuPage === "delete" &&
+                      d.item?.archived &&
+                      blocked.workspace &&
+                      button(
+                        "タブを閉じて再確認",
+                        () => {
+                          // Archived and stopped targets only: closing the tab cannot affect a live run.
+                          const layout = client?.workspaceLayout(
+                            blocked.workspace!,
+                          );
+                          for (const id of blocked.tabIds) layout?.close(id);
+                          setTimeout(
+                            () => void startLifecycle(d, "delete"),
+                            400,
+                          );
+                        },
+                        false,
+                        "タブを閉じて再確認",
+                        busy,
+                      )}
+                  </>
+                )}
+                {lifecyclePlan && (
+                  <>
+                    <Text style={label}>
+                      {lifecyclePlan.plan.title} · {lifecyclePlan.plan.state}
+                    </Text>
+                    {lifecyclePlan.plan.notes.map((n) => (
+                      <Text
+                        key={n}
+                        style={{
+                          color: c.statusDanger,
+                          fontSize: ink.small,
+                          borderLeftWidth: 3,
+                          borderLeftColor: c.statusDanger,
+                          paddingLeft: 6,
+                          marginVertical: 2,
+                        }}
+                      >
+                        {n}
+                      </Text>
+                    ))}
+                    <Text style={{ color: c.statusWarning, fontSize: 12 }}>
+                      対象1件。ほかの端末で同時に操作しないでください。完全削除は必要な記録を保存済みの場合のみ。確認は30秒有効です。
+                    </Text>
+                    <TextInput
+                      accessibilityLabel="操作確認文字"
+                      placeholder={lifecyclePlan.request.operation.toUpperCase()}
+                      value={confirmation}
+                      onChangeText={setConfirmation}
+                      editable={!busy}
+                      style={{
+                        ...label,
+                        ...field,
+                      }}
+                    />
+                    {button(
+                      "確定して実行",
+                      () => void confirmLifecycle(),
+                      false,
+                      "確定して実行",
+                      busy ||
+                        confirmation !==
+                          lifecyclePlan.request.operation.toUpperCase(),
+                    )}
+                  </>
+                )}
+                {button(
+                  "戻る",
+                  () => {
+                    setLifecyclePlan(null);
+                    closeMenu();
+                  },
+                  false,
+                  "戻る",
+                  busy,
+                )}
+              </>
+            )}
+          </ScrollView>
+        </View>
+      )}
+      {review && (
+        <View style={{ padding: 6, backgroundColor: c.surface1 }}>
+          <Text style={label}>一括操作（最大10件、表示中の選択のみ）</Text>
+          <View style={line}>
+            {button(
+              "一括アーカイブ",
+              () => void prepareBatch("archive"),
+              false,
+              "一括アーカイブ",
+              busy,
+            )}
+            {button(
+              "一括完全削除",
+              () => void prepareBatch("delete"),
+              false,
+              "一括完全削除",
+              busy,
+            )}
+          </View>
+          {batch.map((x) => (
+            <Text key={x.plan.token} style={label}>
+              {x.plan.title} · {x.request.id}
+            </Text>
+          ))}
+          {!!batch.length && (
+            <>
+              <TextInput
+                accessibilityLabel="一括確認文字"
+                placeholder={batch[0].request.operation.toUpperCase()}
+                value={batchText}
+                onChangeText={setBatchText}
+                style={label}
+              />
+              {button(
+                "一括実行",
+                () => void runBatch(),
+                false,
+                "一括実行",
+                busy || batchText !== batch[0].request.operation.toUpperCase(),
+              )}
+            </>
+          )}
+          {batchOutput.map((x, i) => (
+            <Text key={i} style={label}>
+              {x}
+            </Text>
+          ))}
+        </View>
+      )}
+      {review ? (
+        <FlatList
+          data={selected}
+          keyExtractor={(id) => id}
+          renderItem={({ item: id }) => {
+            const a = rows.get(id)?.item;
+            return (
+              <View>
+                <Text selectable style={label}>
+                  {visible.has(id) ? "" : "表示外 "}
+                  {id} {a?.title} {a?.project} {a?.workspace}{" "}
+                  {a?.state ?? "未取得"} {rows.get(id)?.warning} 子孫{" "}
+                  {Object.values(rows.get(id)?.counts ?? {}).reduce(
+                    (a, b) => a + b,
+                    0,
+                  )}{" "}
+                  {s.pins.includes(id) || s.locks.includes(id) ? "保護" : ""}{" "}
+                  {checks.get(id)}
+                </Text>
+                {button("解除", () => select(toggle(selected, id)))}
+              </View>
+            );
+          }}
+        />
+      ) : (
+        <FlatList
+          data={data}
+          renderItem={render}
+          keyExtractor={(r) => r.key}
+          ListEmptyComponent={<Text style={label}>該当なし / 未取得</Text>}
+        />
+      )}
+      <View style={line}>
+        {button(
+          review
+            ? "一覧へ"
+            : "選択 " +
+                selected.length +
+                "（表示外 " +
+                selected.filter((id) => !visible.has(id)).length +
+                "）",
+          () => preview(!review),
+          review,
+        )}
+        {button("全解除", () => {
+          select([]);
+          preview(false);
+        })}
+      </View>
+      <Text
+        style={{
+          ...hint,
+          borderTopWidth: 1,
+          borderTopColor: c.surface2,
+          paddingVertical: 5,
+        }}
+      >
+        操作はサブエージェントのいない対象に限定。同時操作は避けてください。復元は標準履歴から。
+      </Text>
+    </View>
+  );
+}
+// Settings → Plugins → Paseo Sidebar Enhanced. Same device settings as the sidebar's 表示設定 panel.
+function SettingsScreen({ theme }: PluginSurfaceProps) {
+  const c = theme.colors;
+  const settings = useSettings(prefs);
+  const ready = settings.status === "ready";
+  const s = ready ? settings.values : schema.parse({});
+  const save = (change: Partial<typeof s>) => {
+    if (settings.status === "ready" && !settings.saving)
+      void settings.save({ ...s, ...change }, settings.revision);
+  };
+  const toggleRow = (
+    title: string,
+    body: string,
+    on: boolean,
+    change: Partial<typeof s>,
+  ) => (
+    <View
+      key={title}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        paddingVertical: 12,
+        paddingHorizontal: 14,
+        borderBottomWidth: 1,
+        borderBottomColor: c.surface2,
+      }}
+    >
+      <View style={{ flex: 1, paddingRight: 12 }}>
+        <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>
+          {title}
+        </Text>
+        <Text
+          style={{
+            color: c.foregroundMuted,
+            fontSize: 12.5,
+            lineHeight: 18,
+            marginTop: 2,
+          }}
+        >
+          {body}
+        </Text>
+      </View>
+      <Pressable
+        accessibilityRole="switch"
+        accessibilityLabel={title}
+        accessibilityState={{ checked: on }}
+        disabled={!ready}
+        onPress={() => save(change)}
+        style={{
+          width: 44,
+          height: 26,
+          borderRadius: 13,
+          padding: 3,
+          justifyContent: "center",
+          backgroundColor: on ? c.accent : c.surface2,
+          opacity: ready ? 1 : 0.5,
+        }}
+      >
+        <View
+          style={{
+            width: 20,
+            height: 20,
+            borderRadius: 10,
+            backgroundColor: "#ffffff",
+            alignSelf: on ? "flex-end" : "flex-start",
+          }}
+        />
+      </Pressable>
+    </View>
+  );
+  const group = (title: string, children: React.ReactNode) => (
+    <View style={{ marginBottom: 20 }}>
+      <Text
+        style={{
+          color: c.foregroundMuted,
+          fontSize: 12,
+          fontWeight: "700",
+          letterSpacing: 0.8,
+          marginBottom: 6,
+        }}
+      >
+        {title}
+      </Text>
+      <View
+        style={{
+          backgroundColor: c.surface1,
+          borderWidth: 1,
+          borderColor: c.surface2,
+          borderRadius: 10,
+          overflow: "hidden",
+        }}
+      >
+        {children}
+      </View>
+    </View>
+  );
+  const stepper = (delta: number, label: string) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={"字下げ " + label}
+      disabled={!ready}
+      onPress={() =>
+        save({ indent: Math.min(24, Math.max(8, s.indent + delta)) })
+      }
+      style={{
+        width: 30,
+        height: 30,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: c.surface2,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <Text style={{ color: c.foreground, fontSize: 16 }}>{label}</Text>
+    </Pressable>
+  );
+  return (
+    <ScrollView contentContainerStyle={{ padding: 24, maxWidth: 680 }}>
+      <Text style={{ color: c.foreground, fontSize: 20, fontWeight: "700" }}>
+        Paseo Sidebar Enhanced
+      </Text>
+      <Text
+        style={{
+          color: c.foregroundMuted,
+          fontSize: 13.5,
+          lineHeight: 20,
+          marginTop: 4,
+          marginBottom: 18,
+        }}
+      >
+        この端末のサイドバーの表示と動作を設定します。ここでの変更はセッションや他の端末には作用しません。
+      </Text>
+      {!ready && (
+        <Text style={{ color: c.statusWarning, marginBottom: 12 }}>
+          設定を取得できません。保存できない状態です。
+        </Text>
+      )}
+      {group(
+        "表示",
+        <>
+          {toggleRow(
+            "Workspace 階層で表示",
+            "Project の下に Workspace（ブランチ）の階層を挟みます。",
+            s.workspace,
+            { workspace: !s.workspace },
+          )}
+          {toggleRow(
+            "大きい文字と行高",
+            "サイドバーの文字と行の高さを拡大します。",
+            s.large,
+            { large: !s.large },
+          )}
+          {toggleRow(
+            "情報バッジ",
+            "Provider・Model・Thinking・ブランチ・最終活動を行の下に小さく表示します。",
+            s.badges,
+            { badges: !s.badges },
+          )}
+          {toggleRow(
+            "状態文字",
+            "状態の色ドットの横に RUN / ERROR などの文字も表示します。",
+            s.showStateText,
+            { showStateText: !s.showStateText },
+          )}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              padding: 14,
+            }}
+          >
+            <View style={{ flex: 1 }}>
+              <Text
+                style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}
+              >
+                字下げ
+              </Text>
+              <Text
+                style={{
+                  color: c.foregroundMuted,
+                  fontSize: 12.5,
+                  marginTop: 2,
+                }}
+              >
+                親子の階層ごとの字下げ幅（{s.indent}px）。
+              </Text>
+            </View>
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              {stepper(-2, "−")}
+              {stepper(2, "＋")}
+            </View>
+          </View>
+        </>,
+      )}
+      {group(
+        "動作",
+        <>
+          {toggleRow(
+            "サブエージェントを自動でタブに開く",
+            "現在の Workspace で作られた新しい子を背景タブで開きます。フォーカスは動きません。",
+            s.autoOpen,
+            { autoOpen: !s.autoOpen },
+          )}
+          {toggleRow(
+            "セッションを最終実行順に並べる",
+            "同じ階層のセッションを、最後に動いた順（新しい順）に並べます。OFF にすると手動の並び順になります。",
+            s.byActivity,
+            { byActivity: !s.byActivity },
+          )}
+          {toggleRow(
+            "タブ順をツリーに同期",
+            "同じ Workspace のセッション順を、既存のタブ順に合わせます（タブ→ツリーの一方向）。",
+            s.syncTabOrder,
+            { syncTabOrder: !s.syncTabOrder },
+          )}
+        </>,
+      )}
+      <Text
+        style={{ color: c.foregroundMuted, fontSize: 12.5, lineHeight: 18 }}
+      >
+        安全性: 会話タブの
+        ×・中クリック・ショートカットは、アーカイブや停止ではなく「非表示」として扱います。破壊的操作は確認画面のあとにだけ実行されます。
+      </Text>
+    </ScrollView>
+  );
+}
+export default function contribute(client: PluginClientContext) {
+  if (
+    typeof client.addSidebarView !== "function" ||
+    ![useAgents, useWorkspaces, useHosts, useSettings].every(
+      (f) => typeof f === "function",
+    )
+  )
+    return;
+
+  if (
+    typeof document === "undefined" ||
+    typeof client.addWorkspacePanel !== "function" ||
+    typeof useActionScope !== "function"
+  )
+    return client.addSidebarView({
+      id: "sessions",
+      title: "Paseo Sidebar Enhanced",
+      Component: Sidebar,
+    });
+  const tabs = createTabs(client);
+  function Protected(props: PluginSidebarViewProps) {
+    const doc = useSettings(visibility);
+    const rev = useSyncExternalStore(tabs.subscribe, tabs.version);
+    useEffect(() => {
+      if (
+        doc.status !== "ready" ||
+        doc.saving ||
+        doc.saveError ||
+        tabs.conflict()
+      )
+        return;
+      tabs.load(doc.values.entries);
+      const { entries } = visibility.schema.parse({
+        entries: Array.from(tabs.hidden.values()),
+      });
+      if (JSON.stringify(entries) !== JSON.stringify(doc.values.entries))
+        void doc.save({ entries }, doc.revision);
+    }, [
+      rev,
+      doc.status,
+      doc.status === "ready" ? doc.revision : null,
+      doc.saving,
+    ]);
+    useActionScope("chat", {
+      active: !!props.active.agent && !tabs.conflict(),
+    });
+    return <Sidebar {...props} tabs={tabs} client={client} />;
+  }
+  const cleanup = [
+    client.addSettingsScreen({
+      id: "settings",
+      title: "Sidebar Enhanced",
+      icon: "List",
+      Component: SettingsScreen,
+    }),
+    client.addScreen({
+      id: "restore",
+      title: "保管セッションの復元",
+      Component: ({ params, navigation, theme }) => (
+        <View style={{ padding: 28, maxWidth: 560 }}>
+          <View
+            style={{
+              backgroundColor: theme.colors.surface1,
+              borderWidth: 1,
+              borderColor: theme.colors.surface2,
+              borderLeftWidth: 4,
+              borderLeftColor: theme.colors.accent,
+              borderRadius: 10,
+              padding: 20,
+            }}
+          >
+            <Text
+              style={{
+                color: theme.colors.foregroundMuted,
+                fontSize: 12,
+                fontWeight: "700",
+                letterSpacing: 0.8,
+              }}
+            >
+              保管セッション
+            </Text>
+            <Text
+              style={{
+                color: theme.colors.foreground,
+                fontSize: 22,
+                fontWeight: "700",
+                marginTop: 4,
+              }}
+            >
+              {params.title}
+            </Text>
+            <Text
+              style={{
+                color: theme.colors.foregroundMuted,
+                fontSize: 14,
+                lineHeight: 21,
+                marginVertical: 12,
+              }}
+            >
+              本体のアーカイブ解除画面から復元します。同じセッションIDのまま戻ります。
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() =>
+                navigation?.openAgent({
+                  serverId: params.host,
+                  agentId: params.id,
+                  focusHost: true,
+                })
+              }
+              disabled={!navigation || !params.id || !params.host}
+              style={{
+                alignSelf: "flex-start",
+                borderWidth: 1,
+                borderColor: theme.colors.accent,
+                borderRadius: 8,
+                paddingHorizontal: 14,
+                paddingVertical: 8,
+              }}
+            >
+              <Text
+                style={{
+                  color: theme.colors.accent,
+                  fontSize: 14,
+                  fontWeight: "700",
+                }}
+              >
+                保管済みチャットを開く
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      ),
+    }),
+    client.addWorkspacePanel({
+      id: "overview",
+      title: "セッション一覧",
+      icon: "List",
+      locations: ["workspace"],
+      params: z.object({ pane: z.string() }),
+      identity: (p) => p.pane,
+      Component: function Overview({ theme, workspaceId, params, host }) {
+        const layout = useWorkspaceLayout(workspaceId);
+        const openTabs = useWorkspaceLayout(workspaceId, (s) => s.tabs);
+        useSyncExternalStore(tabs.subscribe, tabs.version);
+        const available = openTabs.filter(
+          (t) =>
+            t.paneId === params.pane &&
+            t.panelId === "paseo/agent" &&
+            tabs.hidden.has(key(host.id, t.params.agentId)),
+        );
+        const c = theme.colors;
+        return (
+          <View style={{ padding: 32, flex: 1, maxWidth: 640 }}>
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: "700",
+                letterSpacing: 0.8,
+                color: c.accent,
+              }}
+            >
+              PASEO SIDEBAR ENHANCED
+            </Text>
+            <Text
+              style={{
+                fontSize: 22,
+                color: c.foreground,
+                fontWeight: "700",
+                marginTop: 4,
+              }}
+            >
+              {available.length ? "タブを隠しました" : "セッション一覧"}
+            </Text>
+            <Text
+              style={{
+                marginTop: 8,
+                marginBottom: 18,
+                fontSize: 14,
+                lineHeight: 21,
+                color: c.foregroundMuted,
+              }}
+            >
+              サイドバーのセッション名を選ぶと、同じ会話に戻れます。
+            </Text>
+            <FlatList
+              data={available}
+              keyExtractor={(item) => item.id}
+              renderItem={({ item }) => (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    const latest = layout
+                      .get()
+                      .tabs.find((t) => t.id === item.id);
+                    if (
+                      latest?.panelId === "paseo/agent" &&
+                      latest.params.agentId === item.params.agentId &&
+                      latest.paneId === params.pane
+                    )
+                      layout.focus(item.id);
+                  }}
+                  style={{
+                    backgroundColor: c.surface1,
+                    borderWidth: 1,
+                    borderColor: c.surface2,
+                    borderLeftWidth: 3,
+                    borderLeftColor: c.accent,
+                    borderRadius: 8,
+                    padding: 14,
+                    marginBottom: 6,
+                  }}
+                >
+                  <Text
+                    style={{ color: c.foreground, fontSize: 14 }}
+                    numberOfLines={1}
+                  >
+                    再表示　{item.title}
+                  </Text>
+                </Pressable>
+              )}
+            />
+          </View>
+        );
+      },
+    }),
+    client.addAction({
+      id: "hide",
+      title: "会話タブを隠す",
+      context: "global",
+      run: () => tabs.hide(),
+    }),
+    ...["Ctrl+W", "Alt+Shift+W"].map((combo, i) =>
+      client.addKeybinding({
+        id: "hide-" + i,
+        action: "hide",
+        combo,
+        when: { scope: "chat" },
+      }),
+    ),
+    client.addSidebarView({
+      id: "sessions",
+      title: "Paseo Sidebar Enhanced",
+      Component: Protected,
+    }),
+    tabs.install(),
+  ];
+  return () => {
+    for (const fn of cleanup.reverse()) void fn();
+  };
+}

@@ -1,0 +1,131 @@
+# Changelog
+
+## 0.1.0-alpha.19 · 2026-12-20
+
+- Devin's quota in the sidebar footer "使用状況": the plugin registers a usage source (server.registerUsageSource, id devin-desktop) that reads the plan cache Devin Desktop keeps in its state database (key windsurf.reactSettings.cachedPlanInfoData:*): daily and weekly remaining %, their reset times, the plan name and the overage balance. Read-only, from a private copy (server/devin-usage.ts). It is as fresh as Devin Desktop's last refresh; no credentials are read or used. The usage panel's own Refresh re-reads the cache.
+- A usage source may not name a provider it does not register, so no provider hint is given.
+- One-line rows are more compact when the information badge is off (minHeight 27 instead of 34; two-line rows unchanged).
+
+## 0.1.0-alpha.18 · 2026-12-20
+
+- Devin child session: the parent's summary is requested automatically as soon as the page opens (it never overwrites text typed meanwhile; closing the page drops a late answer). "親の要約を作成" makes a new one.
+- "親の要約を作成" is a filled accent button (new "primary" tone of the button helper) so it no longer blends into the surroundings.
+
+## 0.1.0-alpha.17 · 2026-12-20
+
+- Devin child session summary now works the way Devin Desktop does it, with standard ACP only (server/devin-summary.ts): the parent's transcript is read through session/load in a `devin acp` process, then handed to a separate `devin acp --agent-type summarizer` session ("Output a summary from the following messages:" + "=== MESSAGE N - Role ===" blocks, 8 KB per message, 200 KB total, summary cut at 16 KB). The parent receives no prompt and gets no extra turn; it can be idle, closed or in error (not running). The button is "親の要約を作成". Cost: one summarizer prompt.
+- The `devin` command comes from the Paseo provider config (agents.providers["devin-acp"].command), or PASEO_SBE_DEVIN_CMD (JSON array, used by the tests with tests/fake-devin.mjs).
+- Verified with a synthetic ACP agent; against the real devin.exe only `initialize` was checked (loadSession: true, protocol 1). The real session/load and summarizer run are not verified.
+
+## 0.1.0-alpha.16 · 2026-12-20
+
+- Closing the details page (or any page's back/close button) now closes the right-click menu instead of showing it again.
+- Archive and permanent delete no longer refuse for reasons other than a deliberate pin / terminal protection, an unknown or conflicting target, or an internal/background session. An open tab, a running turn, a parent, sub-agents that remain, or a session not yet stopped or archived are shown as red notes on the confirmation page instead ("このセッションのタブが開いています", "実行中の処理があります。中断されます", "サブエージェントN件が残ります", "保管前のまま完全に削除します"). The typed confirmation (ARCHIVE / DELETE) is still required. Delete works on a session that is not archived yet.
+- Do NOT close an agent's tab to "make room" for archive/delete: Paseo archives an agent when its tab is closed. The plugin leaves tabs alone.
+- Devin child session: an empty summary is no longer sent silently. The first press of "新規作成を確定" warns; a second press creates without a summary. The block now starts with "親セッション: <name>（Paseo ID: …）" so the child can name its parent.
+
+## 0.1.0-alpha.15 · 2026-12-20
+
+- Paseo 0.22.1 compatibility: the manifest required exactly Paseo 0.21.6, so the auto-updated 0.22.1 refused to load the plugin. It now requires ">=0.21.6 <0.23.0". All isolated scenarios pass against the installed 0.22.1; the SDK types still come from 0.21.6.
+- "＋" no longer sends a keyboard shortcut. It calls the public navigation.openProject(ProjectRef), the same call Atrium's "start chat" row uses, and shows Paseo's own new-chat screen for the project. This is the project's "新しいワークスペース" screen, not the Ctrl+Shift+A new-agent tab of the current workspace.
+- Permanent delete / archive of a sub-agent: a finished sub-agent can be archived and deleted on its own. Before, the parent had to be closed and archived (an idle parent blocked everything), and an archived sub-agent whose parent was not archived got a "親不明" warning that blocked delete. Now only a parent that is still working (turn, permission, background work) protects it; "親不明" is informational. The open-tab message names the remedy.
+- Details / dialog pages float over the list at full size instead of being squeezed above it; labels are larger.
+
+## 0.1.0-alpha.14 · 2026-12-20
+
+- Sub-agents and Devin child sessions are now told apart. A session row counts only real Paseo sub-agents (sessions Paseo reports with a parent); Devin child sessions (and manually set parents) are plain hierarchy and are not counted. Group rows still count everything below them.
+- Row indicator: [main state dot] [running/total] [combined sub-agent state dot]. The words "サブ 稼働" / "INPUT n" / "ERR n" follow the "状態文字" display setting; with it off only "n/m" remains.
+- "＋" now opens Paseo's own new-agent screen (the Ctrl+Shift+A one: profile, model, thinking) for that project: it opens the project's workspace and then presses the Paseo shortcut. The simple built-in dialog stays in the right-click menu ("新規セッション（簡易ダイアログ）").
+- "Native Fork" is replaced by "Devin 子セッションを作成": an independent session (not a sub-agent) whose first message carries the parent's summary in Devin's own <parent_session_context> format. The summary is requested from the parent (one extra turn in the parent, only while it is idle) via RPC devin.summarize, or typed by hand; it can be edited before creating. The child is shown below its parent.
+- Rows of a child session show the badge "子" (sub-agent: "サブ").
+
+## 0.1.0-alpha.13 · 2026-12-20
+
+- Devin Desktop sync: the sidebar now reads Devin Desktop's own per-session folder and parent (fork) classification (a read-only snapshot copy of its app state; the original is never opened) and shows the same folders and the same hierarchy. Paseo sub-agents keep their Paseo parent; local folder/parent settings still override. Tools → "Devin 同期" reloads it.
+- New "＋" button on project / group / folder / host rows opens a new empty agent in that project's working folder, with Provider, Model, thinking depth and mode to choose (like Paseo's own new-agent screen). Leave the instruction empty to get only the chat screen; the new tab opens.
+- Sessions of the same level are ordered by last activity, newest first (setting "最終実行順", on by default; off restores the saved manual order).
+- Rows show "稼働 running/total" for everything below them, plus INPUT / ERR counts when present.
+- Details and the new-session dialog show the working folder again (the folder field had been dropped from the projection).
+
+## 0.1.0-alpha.12 · 2026-12-19
+
+- Resume now works for sessions whose provider status is "error" (shown as CLOSED), which is what stopped Devin sessions report. It closes the menu at once and shows the result (green on success, red with the reason otherwise).
+- Right-click menu closes after every action (up/down excepted so you can repeat).
+- "子セッション" is now "サブエージェント" everywhere (menu, dialogs, badges, settings).
+- Native Fork accepts a stopped ("closed" or "error") Devin parent and explains the real reason when it refuses (running, archived, busy, …).
+- Folders: classify any session into a plugin-side folder (right-click → フォルダへ移動; applies to the whole selection when several are selected). Sub-agents follow their parent into the folder. Folders are per device and do not change Paseo.
+- Parent assignment: right-click → 親（分岐元）を設定 puts a session under any other session of the same host, so Devin forks that Paseo lists as siblings can be shown as a hierarchy.
+
+## 0.1.0-alpha.11 · 2026-12-19
+
+- Rename → Cancel (or Escape) now closes the menu instead of returning to it.
+- Hover a row for one second to see the full session name in a tooltip.
+- Details: the full session name wraps (no truncation) and the project folder is shown.
+- New right-click items: "セッションを再開" for stopped sessions (reopens the provider session) and "新規セッションを開始" on group, project and workspace rows (a new top-level session in the workspace of the most recently active session below that row, using its provider, model and mode; confirm dialog first).
+- Reorder rows by drag and drop (onto a sibling, before it) as well as 上へ/下へ.
+- While tab-order sync is on, tabs decide the order of rows that have a tab; a tree move then explains this instead of doing nothing. (The plugin SDK cannot place a tab at an index, so tree → tab reordering is not possible.)
+
+## 0.1.0-alpha.10 · 2026-12-19
+
+- The floating menu (right-click and ⋯) closes on a click anywhere outside it, including outside the sidebar, and on Escape. Clicking ⋯ again toggles it.
+- Rename: a single text box prefilled with the current name and fully selected (type to replace, or click to edit part). Enter saves, Escape cancels. Text boxes now have a contrasting background and accent border everywhere.
+- Sessions never opened since install are no longer shown as ERROR: ERROR now means an unread error (same rule as Paseo's own sidebar); a stored error that was already seen is CLOSED.
+
+## 0.1.0-alpha.9 · 2026-12-19
+
+- Right-click a session row for the floating session menu (the ⋯ button opens the same menu). Sessions can now be renamed (display name, this device only).
+- Filter and tool buttons are smaller and tinted by state.
+- Child summaries use RUN / INPUT / ERR / BG / DONE instead of single kanji.
+- Permanent delete and archive now say exactly why they were refused (pinned, protected, tab still open, conflict). A hidden tab counts as open; archived sessions can close it from the dialog and re-check.
+- Settings → Plugins → Sidebar Enhanced screen; plugin page gets screenshots, an overview and this changelog.
+
+# 0.1.0-alpha.2 · 2026-12-19 隔離試験追補
+
+[最新の比較結果と試験手順](SAFE_TABS_REPORT.md) を優先。alpha.1 は src/ 配置で公式コンパイル不可。alpha.2 は client/ に修正し、Windows で公式ホストのコンパイル・登録・Web 表示・Default 復帰・無効化を実証。Safe Tabs 1.0.5 の非表示印を読み取るフィルターを追加。既定キーの競合を再現。F20 単独は BLOCKED。本番未変更。
+
+以下は初回調査時点の記録。
+# 0.1.0-alpha.1 · 2026-12-19
+
+- 公式 0.21.6 SDK の独立 sidebar view を追加。
+- PJ / WS ツリー、状態集計、検索、ピン、選択確認と実行禁止ポリシーを追加。
+- Safe Tabs、履歴操作、子生成は BLOCKED。実機未導入。
+
+
+
+# 0.1.0-alpha.3
+
+- 単体でのタブ非表示・通常行からの再表示を追加。
+- 公式SDKのフォーカス・パネル・ショートカット機能と、0.21.6 固定のWebイベント処理を使用。
+- 非表示状態を端末別に保存。Agentのメタデータへ書き込みなし。
+
+# 0.1.0-alpha.4
+
+- 三点リーダーから選択対象の操作メニューを表示。内部IDは詳細ページへ整理。
+- RUN / INPUT / ERROR / TURN END / CLOSED / UNKNOWN などに色・形を伴う状態インジケーターを追加。
+- 公式 SDK の親指定・既存 Workspace 指定での子セッション生成を実装。Provider/Model/Mode/Thinking を事前確認し、明示的な確定で作成。
+- アーカイブ・完全削除は別々のプレビューを用意。対象IDと状態を表示し、安全性未保証の実行を拒否。
+- プラグインアイコン PNG と説明文を追加。
+
+# 0.1.0-alpha.5
+- 個別の葉のアーカイブと保管済み葉の完全削除を追加。
+- 保管一覧、明示確認、サーバ側再検証、使い捨てトークン、公式CLI経由の削除を追加。
+
+# 0.1.0-alpha.6
+
+- 保管セッションから本体のアーカイブ解除画面を開く。
+- Ctrl/Shift選択、一括確認・順次操作・失敗中止を追加。
+- 公式新規子作成イベントからの背景タブ生成、タブ順からツリーへの同期。
+- ホスト共有保護、任意グループ、表示名、手動順序、情報バッジ・インデント・状態文字設定。
+- 本文検索とテキストMD/JSONエクスポート。
+- Native Forkの対応調査を記録。公開APIが確認できないため無効。
+
+# 0.1.0-alpha.7
+
+- F18: Devin Native Fork（半手動）。Devin CLI の /fork で作った新IDを入力し、公式CLI agent import で同一Workspaceの子として登録。未保管・停止済みの親のみ、確認トークン60秒、FORK入力、実行後に親の不変を検証。
+- index.client.tsx の JSX 閉じタグ不整合を修正。
+- 合成Providerの隔離試験のみ PASS。実Devin・Windows Desktop実機は未検証。
+
+# 0.1.0-alpha.8
+
+- デザイン刷新（機能・保存形式は alpha.7 と同一）。文字階層、枠付きチップ、見出し付きの区分（状態フィルタ／ツール／表示設定）、表示設定パネルの表示・動作分割、破壊的操作の赤枠分離、選択行の強調線、警告・エラー帯、セッション一覧パネル・復元画面のカード化、アイコン刷新、プラグイン説明文の更新。
+- 全隔離試験 PASS（型検査・npm test・isolated 既定・fork・fork UI）。

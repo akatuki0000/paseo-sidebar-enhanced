@@ -1,0 +1,303 @@
+import { realpathSync, readFileSync, writeFileSync, lstatSync, mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import assert from "node:assert/strict";
+import { cpus } from "node:os";
+import { createHash } from "node:crypto";
+import { key, tree, flatten } from "../client/tree.ts";
+import { status } from "../client/adapter.ts";
+import { preview } from "../client/policy.ts";
+const home = resolve(".lab/home");
+mkdirSync(home, { recursive: true });
+assert.equal(realpathSync(home), home);
+assert(!lstatSync(home).isSymbolicLink());
+assert(
+  !process.env.PASEO_HOME || resolve(process.env.PASEO_HOME) === home,
+  "Unexpected PASEO_HOME",
+);
+process.env.PASEO_HOME = home;
+console.log(home, process.version, cpus()[0].model);
+const file = "fixtures/sidebar-scenarios.json",
+  hash = () => createHash("sha256").update(readFileSync(file)).digest("hex"),
+  before = hash();
+const f = JSON.parse(readFileSync(file));
+const { agents, edgeCases: e } = f;
+const result = tree(agents),
+  root = result.rows.get(key("home-demo", "example-sv6"));
+assert.equal(result.nodes.length, 12);
+assert.equal(root.children.length, 5);
+assert.equal(root.counts.RUN, 2);
+assert.equal(root.counts.INPUT, 1);
+assert.equal(root.item.state, "IDLE");
+assert.equal(tree(e[0].agents).nodes[0].links.length, 1);
+assert.equal(tree(e[1].agents).nodes.length, 2);
+assert(tree(e[2].agents).nodes.every((n) => n.warning));
+assert.equal(tree(e[3].agents).roots[0].counts.RUN, 1);
+const conflict = tree([agents[0], { ...agents[0], archived: true }]);
+assert.equal(conflict.nodes[0].item.state, "UNKNOWN");
+const [a, b] = agents,
+  child = { ...b, workspace: "different" },
+  grand = {
+    ...child,
+    id: "grand",
+    parent: b.id,
+    title: "needle",
+    state: "ERROR",
+  };
+const t = tree([a, child, grand], [], false, "needle");
+assert.equal(flatten(t.roots, new Set()).length, 5);
+assert.equal(t.nodes[0].counts.ERROR, 1);
+assert.equal(tree([a, child], [], true).nodes[0].links.length, 1);
+const idle = {
+  status: "idle",
+  attentionReason: "finished",
+  backgroundWork: { count: 0 },
+};
+assert.equal(status(idle, true), "TURN END");
+const quiet = { requiresAttention: false, backgroundWork: { count: 0 } };
+assert.equal(
+  status({ ...quiet, status: "error", attentionReason: null }, true),
+  "CLOSED",
+);
+assert.equal(
+  status(
+    {
+      ...quiet,
+      status: "error",
+      attentionReason: "error",
+      requiresAttention: true,
+    },
+    true,
+  ),
+  "ERROR",
+);
+assert.equal(
+  status({ ...quiet, status: "closed", attentionReason: "error" }, true),
+  "CLOSED",
+);
+assert.equal(status(idle, false), "UNKNOWN");
+assert.equal(status({ ...idle, attentionReason: null }, true), "IDLE");
+// Never-opened sessions keep lifecycle "error" but are not unread: CLOSED, not ERROR.
+const failed = {
+  status: "error",
+  attentionReason: null,
+  requiresAttention: false,
+  backgroundWork: { count: 0 },
+};
+assert.equal(status(failed, true), "CLOSED"); // never opened
+assert.equal(
+  status(
+    { ...failed, attentionReason: "error", requiresAttention: true },
+    true,
+  ),
+  "ERROR",
+);
+assert.equal(
+  status(
+    {
+      ...failed,
+      status: "closed",
+      attentionReason: "error",
+      requiresAttention: false,
+    },
+    true,
+  ),
+  "CLOSED",
+);
+const ids = agents.map((a) => key(a.host, a.id)),
+  visible = new Set(ids);
+for (const example of f.deleteExamples) {
+  const selection = example.selected.map((a) => key(a.host, a.id));
+  const blocked = preview(agents, selection, visible, new Set());
+  assert(blocked.length && blocked.every((r) => !r.allowed));
+  console.log(example.case, "BLOCKED", blocked[0].reasons.join("/"));
+}
+assert(
+  preview(agents, [ids[0]], visible, new Set())[0].reasons.includes("子あり"),
+);
+assert(
+  preview(agents, [ids[10], ids[10]], new Set(), new Set())[0].reasons.includes(
+    "表示外",
+  ),
+);
+assert(
+  preview(
+    agents.map((x) => ({ ...x, runtime: "running" })),
+    [ids[10]],
+    visible,
+    new Set(),
+  )[0].reasons.length > 1,
+);
+assert.equal(hash(), before);
+console.log("fixture unchanged", before);
+for (const n of [100, 1000, 5000]) {
+  const data = Array.from({ length: n }, (_, i) => ({
+    ...a,
+    host: "h" + (Math.floor(i / 20) % 3),
+    id: String(i),
+    parent: i % 20 ? String(i - 1) : null,
+  }));
+  const times = [],
+    start = process.memoryUsage().heapUsed;
+  for (let i = 0; i < 101; i++) {
+    data[0].state = i % 2 ? "RUN" : "IDLE";
+    const now = performance.now(),
+      r = tree(data, [], false, i % 2 ? "phase" : ""),
+      flat = flatten(r.roots, new Set());
+    if (i) times.push(performance.now() - now);
+    assert.equal(r.nodes.length, n);
+    assert(flat.length >= n);
+  }
+  console.log(
+    n,
+    "100 updates p95 ms",
+    times.sort((a, b) => a - b)[94].toFixed(2),
+    "heap delta MiB",
+    ((process.memoryUsage().heapUsed - start) / 1048576).toFixed(2),
+  );
+}
+const { renderMock } = await import("./mock.mjs");
+writeFileSync(resolve(home, "mock.html"), renderMock(f));
+console.log("PASS synthetic only");
+import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
+const manifest = JSON.parse(readFileSync("paseo-plugin.json"));
+for (const runtime of ["daemon", "app"]) {
+  const verify = (version) =>
+    assertPluginCompatibility({ ...manifest, runtime, version });
+  verify("0.21.6");
+  verify("0.22.1");
+  for (const version of [null, "0.21.5", "0.23.0"])
+    assert.throws(() => verify(version));
+}
+console.log("PASS protocol version checks");
+
+import { readConversation, exportText } from "../client/history.ts";
+const projectKey = key("project", agents[0].host, false, agents[0].project);
+const customized = tree(
+  agents,
+  [],
+  false,
+  "",
+  "",
+  { [projectKey]: "Alias" },
+  { [projectKey]: "Custom Group" },
+);
+assert.equal(customized.rows.get(projectKey).name, "Alias");
+assert.equal(customized.rows.get(projectKey).parent.name, "Custom Group");
+const fakeTimeline = {
+  agents: {
+    ref: () => ({
+      timeline: {
+        refetch: async ({ cursor }) => ({
+          agentId: "x",
+          epoch: "e",
+          hasOlder: !cursor,
+          startCursor: cursor ? null : { epoch: "e", seq: 2 },
+          entries: cursor
+            ? [
+                {
+                  item: { type: "user_message", text: "first" },
+                  timestamp: "t",
+                  seqStart: 1,
+                },
+              ]
+            : [
+                {
+                  item: { type: "assistant_message", text: "second" },
+                  timestamp: "t",
+                  seqStart: 2,
+                },
+                {
+                  item: { type: "reasoning", text: "private" },
+                  timestamp: "t",
+                  seqStart: 3,
+                },
+              ],
+        }),
+      },
+    }),
+  },
+};
+const conversation = await readConversation(fakeTimeline, "x");
+assert.deepEqual(
+  conversation.messages.map((m) => m.text),
+  ["first", "second"],
+);
+assert(!conversation.truncated);
+assert(!exportText("test", "x", conversation, "json").includes("private"));
+console.log("PASS alias grouping and paginated text-only export");
+import { parseAnnotations } from "../server/devin-state.ts";
+import { usageFromPlan } from "../server/devin-usage.ts";
+{
+  const r = usageFromPlan({
+    planName: "Pro",
+    quota: { dailyRemainingPercent: 30, weeklyRemainingPercent: 90, overageBalanceMicros: 0, dailyResetAtUnix: 1800000000, weeklyResetAtUnix: 1800400000, hideDailyQuota: false, hideWeeklyQuota: true },
+  });
+  assert.equal(r.status, "available");
+  assert.deepEqual(r.windows.map((w) => [w.id, w.usedPct, w.tone]), [["daily", 70, "ok"]]);
+  assert.equal(r.windows[0].resetsAt, new Date(1800000000000).toISOString());
+  assert.equal(r.balances, undefined);
+  assert.equal(usageFromPlan({ planName: "Free" }), null);
+  assert.equal(usageFromPlan(null), null);
+  console.log("PASS devin usage from cached plan");
+}
+{
+  const P = "devin-acp/devin-cli/";
+  const rows = [
+    {
+      key: "devin.desktopShell.localSessionAnnotations.org-x",
+      value: JSON.stringify({
+        [P + "child-aaaa1111"]: { folder: "PC関連", archived: false, done: true, parent: P + "root-bbbb2222" },
+        [P + "root-bbbb2222"]: { folder: null, archived: false, done: false, parent: null },
+        "other/provider/x": { folder: "x" },
+      }),
+    },
+    {
+      key: "devin.desktopShell.localSessionAnnotations.no-devin-account",
+      value: Buffer.from(JSON.stringify({ [P + "child-aaaa1111"]: { folder: "OLD", parent: null } })),
+    },
+    { key: "devin.desktopShell.localSessionAnnotations.broken", value: "{" },
+    { key: "unrelated", value: "{}" },
+  ];
+  const out = parseAnnotations(rows);
+  assert.deepEqual(Object.keys(out).sort(), ["child-aaaa1111", "root-bbbb2222"]);
+  assert.equal(out["child-aaaa1111"].folder, "PC関連"); // larger account wins
+  assert.equal(out["child-aaaa1111"].parent, "root-bbbb2222");
+  assert.equal(out["child-aaaa1111"].done, true);
+  assert.equal(out["root-bbbb2222"].folder, null);
+  // Same-level sessions: newest activity first; the saved order only applies when off.
+  const mk = (id, at) => ({
+    host: "h", id, project: "/p", workspace: "w", parent: null, title: id,
+    state: "IDLE", projectName: "P", lastActivityAt: at,
+  });
+  const items = [mk("old", "2026-01-01T00:00:00Z"), mk("new", "2026-03-01T00:00:00Z"), mk("mid", "2026-02-01T00:00:00Z")];
+  const names = (r) => [...r.rows.values()].filter((x) => x.item).map((x) => x.name);
+  const proj = (r) => [...r.rows.values()].find((x) => x.name === "P").children.map((x) => x.name);
+  assert.deepEqual(proj(tree(items)), ["new", "mid", "old"]);
+  assert.deepEqual(
+    proj(tree(items, [], false, "", "", {}, {}, ["old", "mid", "new"].map((i) => key("h", i)), {}, {}, false)),
+    ["old", "mid", "new"],
+  );
+  // A Devin folder and a Devin parent are applied like the local ones.
+  const kids = [{ ...mk("a", "2026-03-01T00:00:00Z") }, { ...mk("b", "2026-02-01T00:00:00Z") }];
+  const hier = tree(kids, [], false, "", "", {}, {}, [], { [key("h", "a")]: "PC関連" }, { [key("h", "b")]: key("h", "a") });
+  assert.equal(hier.rows.get(key("h", "b")).parent.name, "a");
+  assert.equal(hier.rows.get(key("h", "a")).parent.name, "PC関連");
+  console.log("PASS devin annotations, activity order, folder/parent mapping");
+  // Sub-agents (Paseo parent) are counted for their parent; Devin child sessions are not.
+  {
+    const main = { ...mk("main", "2026-03-05T00:00:00Z"), state: "TURN END" };
+    const subs = ["s1", "s2"].map((id) => ({ ...mk(id, "2026-03-04T00:00:00Z"), parent: "main", state: id === "s1" ? "RUN" : "IDLE" }));
+    const kid = { ...mk("kid", "2026-03-03T00:00:00Z"), state: "RUN" };
+    const grand = { ...mk("grand", "2026-03-02T00:00:00Z"), state: "RUN" };
+    const t = tree([main, ...subs, kid, grand], [], false, "", "", {}, {}, [], {}, {
+      [key("h", "kid")]: key("h", "main"),
+      [key("h", "grand")]: key("h", "kid"),
+    });
+    const m = t.rows.get(key("h", "main"));
+    assert.equal(Object.values(m.subCounts).reduce((x, y) => x + y, 0), 2, "only real sub-agents");
+    assert.equal(m.subCounts.RUN, 1);
+    assert.equal(Object.values(m.counts).reduce((x, y) => x + y, 0), 4, "all descendants for groups");
+    assert.equal(Object.values(t.rows.get(key("h", "kid")).subCounts).length, 0);
+    console.log("PASS sub-agent counters exclude Devin child sessions");
+  }
+}

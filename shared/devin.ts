@@ -1,0 +1,34 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+// Devin Desktop keeps a per-session "annotation" (folder, parent, done, archived) in its own
+// app state. This RPC reads it (read-only) so the sidebar can show the same folders and the
+// same fork hierarchy, and says which Paseo session is which Devin session.
+export const annotation = z.object({
+  folder: z.string().nullable(),
+  parent: z.string().nullable(),
+  done: z.boolean(),
+  archived: z.boolean(),
+});
+export type DevinAnnotation = z.infer<typeof annotation>;
+export const devinAnnotations = defineRpc({
+  name: "devin.annotations",
+  input: z.object({ agents: z.array(z.string().uuid()).max(2000) }),
+  output: z.object({
+    available: z.boolean(),
+    reason: z.string().optional(),
+    // Devin session id → annotation.
+    annotations: z.record(z.string(), annotation),
+    // Paseo agent id → Devin session id.
+    natives: z.record(z.string(), z.string()),
+  }),
+});
+
+// "Devin child session": a new session that starts with a summary of its parent. Devin
+// Desktop makes the summary with its own summary agent and attaches it as a hidden
+// <parent_session_context> block. A plugin cannot call that agent, so the parent itself is
+// asked for the summary (one extra turn in the parent; the user confirms first).
+export const summarizeParent = defineRpc({
+  name: "devin.summarize",
+  input: z.object({ parent: z.string().uuid(), workspace: z.string() }),
+  output: z.object({ summary: z.string() }),
+});

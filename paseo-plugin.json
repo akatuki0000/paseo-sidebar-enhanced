@@ -1,0 +1,21 @@
+{
+  "id": "paseo-sidebar-enhanced",
+  "name": "Paseo Sidebar Enhanced",
+  "requirements": {
+    "paseo": ">=0.21.6 <0.23.0"
+  },
+  "description": "Compact project and session tree for Paseo: live state indicators, search and filters, right-click session menu, safe tab hiding, child sessions, history export, and guarded archive and delete. Paseo's own orchestration is left untouched.",
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/screenshot-tree.png",
+    "assets/screenshot-menu.png",
+    "assets/screenshot-delete.png",
+    "assets/screenshot-panel.png"
+  ],
+  "translations": {
+    "ja": {
+      "name": "Paseo Sidebar Enhanced",
+      "description": "プロジェクト → 親子セッションをコンパクトな階層で一覧。状態を色付きインジケーターで確認し、検索・フィルタ・ピン・保護、安全なタブ非表示と再表示、Devin 子セッション・サブエージェント作成、履歴の保存、保管・復元まで一箇所で管理します。Paseo標準のオーケストレーションは変更しません。"
+    }
+  }
+}

@@ -1,0 +1,84 @@
+import type { PaseoApi, PaseoAgent } from "@getpaseo/client";
+import type { LifecycleRequest } from "../shared/lifecycle.ts";
+
+export async function listDirectory(api: PaseoApi) {
+  const records = new Map<string, PaseoAgent>();
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await api.agents.list({
+      filter: {
+        includeArchived: true,
+        includeBackground: true,
+        includeInternal: true,
+      },
+      includeBackground: true,
+      page: { limit: 200, cursor },
+    });
+    for (const { agent } of page.entries) {
+      if (records.has(agent.id))
+        throw Error("一覧が変化しました。再確認してください");
+      records.set(agent.id, agent);
+    }
+    const next = page.pageInfo.nextCursor ?? undefined;
+    if ((page.pageInfo.hasMore && !next) || (next && cursors.has(next)))
+      throw Error("セッション一覧が不完全です");
+    if (next) cursors.add(next);
+    cursor = page.pageInfo.hasMore ? next : undefined;
+  } while (cursor);
+  return records;
+}
+
+export async function validateLeaf(
+  api: PaseoApi,
+  input: LifecycleRequest,
+  notes: string[] = [],
+) {
+  if (input.protected)
+    throw Error("ピン留め・端末保護、または対象不明のため実行できません");
+  const directory = await listDirectory(api);
+  const record = directory.get(input.id);
+  const handle = api.agents.ref(input.id);
+  const actual = (await handle.refresh())?.agent;
+  if (
+    !record ||
+    !actual ||
+    handle.address.serverId !== input.host ||
+    actual.id !== input.id ||
+    actual.workspaceId !== input.workspace
+  )
+    throw Error("対象の同一性を確認できません");
+  if (
+    actual.updatedAt !== record.updatedAt ||
+    actual.status !== record.status ||
+    actual.archivedAt !== record.archivedAt
+  )
+    throw Error("状態が変化しました。再確認してください");
+  // Only identity and a deliberate pin / terminal protection stop the operation.
+  // Everything else (a running turn, open tabs, a parent or children, a session that is
+  // not yet stopped or archived) is reported in the confirmation and left to the user.
+  if (actual.background || actual.internal)
+    throw Error("内部・バックグラウンドのセッションは対象外です");
+  if (
+    actual.activeTurn ||
+    actual.nextTurnPending ||
+    actual.status === "running" ||
+    actual.pendingPermissions.length ||
+    (actual.backgroundWork?.count ?? 0) > 0
+  )
+    notes.push("実行中の処理があります。中断されます");
+  const children = [...directory.values()].filter(
+    (a) => a.labels["paseo.parent-agent-id"] === input.id,
+  ).length;
+  if (children)
+    notes.push("サブエージェント" + children + "件が残ります（親を失います）");
+  if (
+    Object.entries(actual.labels).some(
+      ([k, v]) => k.startsWith("paseo.open-agent-tab.") && v === "true",
+    )
+  )
+    notes.push("このセッションのタブが開いています");
+  if (input.operation === "delete" && !actual.archivedAt)
+    notes.push("保管前のまま完全に削除します");
+  return actual;
+}

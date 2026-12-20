@@ -1,0 +1,602 @@
+{
+  "notice": "Synthetic fixture only. States and fields are illustrative normalized model, not actual Paseo DTO, not live IDs. API capabilities must be verified independently.",
+  "projects": [
+    {
+      "host": "home-demo",
+      "id": "p-enhanced",
+      "name": "PaseoEnhanced"
+    },
+    {
+      "host": "home-demo",
+      "id": "p-benchmark",
+      "name": "Example Review"
+    },
+    {
+      "host": "home-demo",
+      "id": "p-cwa",
+      "name": "Example Tools"
+    }
+  ],
+  "agents": [
+    {
+      "host": "home-demo",
+      "id": "example-sv6",
+      "project": "p-enhanced",
+      "workspace": "local-demo",
+      "title": "Supervisor — Phase 6",
+      "state": "IDLE",
+      "parent": null,
+      "provider": "Devin",
+      "model": "SWE-2.1",
+      "thinking": "Max",
+      "archived": false,
+      "protected": false,
+      "open": true,
+      "background": false,
+      "runtime": "idle",
+      "fresh": true,
+      "taskDisposition": "unknown",
+      "role": "Supervisor"
+    },
+    {
+      "host": "home-demo",
+      "id": "example-i1",
+      "project": "p-enhanced",
+      "workspace": "worktree-A",
+      "title": "Implementer A",
+      "state": "RUN",
+      "parent": "example-sv6",
+      "provider": "Devin",
+      "model": "SWE-2",
+      "thinking": "Max",
+      "archived": false,
+      "protected": false,
+      "open": true,
+      "background": false,
+      "runtime": "running",
+      "fresh": true,
+      "taskDisposition": "unknown",
+      "role": "Implementer"
+    },
+    {
+      "host": "home-demo",
+      "id": "example-i2",
+      "project": "p-enhanced",
+      "workspace": "worktree-B",
+      "title": "Implementer B",
+      "state": "DONE",
+      "parent": "example-sv6",
+      "provider": "Devin",
+      "model": "SWE-2",
+      "thinking": "Max",
+      "archived": false,
+      "protected": false,
+      "open": false,
+      "background": false,
+      "runtime": "closed",
+      "fresh": true,
+      "taskDisposition": "confirmed-demo",
+      "role": "Implementer"
+    },
+    {
+      "host": "home-demo",
+      "id": "example-r1",
+      "project": "p-enhanced",
+      "workspace": "local-demo",
+      "title": "Reviewer",
+      "state": "INPUT",
+      "parent": "example-sv6",
+      "provider": "Devin",
+      "model": "SWE-2.1",
+      "thinking": "Max",
+      "archived": false,
+      "protected": false,
+      "open": true,
+      "background": false,
+      "runtime": "running",
+      "fresh": true,
+      "taskDisposition": "unknown",
+      "role": "Reviewer"
+    },
+    {
+      "host": "home-demo",
+      "id": "example-a1",
+      "project": "p-enhanced",
+      "workspace": "local-demo",
+      "title": "Assistant",
+      "state": "RUN",
+      "parent": "example-sv6",
+      "provider": "Devin",
+      "model": "SWE-2 Flash",
+      "thinking": "Medium",
+      "archived": false,
+      "protected": false,
+      "open": false,
+      "background": false,
+      "runtime": "running",
+      "fresh": true,
+      "taskDisposition": "unknown",
+      "role": "Assistant"
+    },
+    {
+      "host": "home-demo",
+      "id": "example-d1",
+      "project": "p-enhanced",
+      "workspace": "local-demo",
+      "title": "Diagnostic helper",
+      "state": "CLOSED",
+      "parent": "example-sv6",
+      "provider": "Devin",
+      "model": "SWE-2 Flash",
+      "thinking": "Medium",
+      "archived": false,
+      "protected": false,
+      "open": false,
+      "background": false,
+      "runtime": "closed",
+      "fresh": true,
+      "taskDisposition": "unknown",
+      "role": "Assistant"
+    },
+    {
+      "host": "home-demo",
+      "id": "example-sv5",
+      "project": "p-enhanced",
+      "workspace": "local-demo",
+      "title": "Supervisor — Phase 5",
+      "state": "DONE",
+      "parent": null,
+      "provider": "Devin",
+      "model": "SWE-2.1",
+      "thinking": "Max",
+      "archived": false,
+      "protected": true,
+      "open": false,
+      "background": false,
+      "runtime": "closed",
+      "fresh": true,
+      "taskDisposition": "confirmed-demo",
+      "role": "Supervisor"
+    },
+    {
+      "host": "home-demo",
+      "id": "example-svb",
+      "project": "p-benchmark",
+      "workspace": "local-demo",
+      "title": "Benchmark Supervisor",
+      "state": "RUN",
+      "parent": null,
+      "provider": "Devin",
+      "model": "SWE-2.1",
+      "thinking": "Max",
+      "archived": false,
+      "protected": false,
+      "open": true,
+      "background": false,
+      "runtime": "running",
+      "fresh": true,
+      "taskDisposition": "unknown",
+      "role": "Supervisor"
+    },
+    {
+      "host": "home-demo",
+      "id": "example-rb",
+      "project": "p-benchmark",
+      "workspace": "local-demo",
+      "title": "Review sample",
+      "state": "TURN END",
+      "parent": "example-svb",
+      "provider": "Devin",
+      "model": "SWE-2.1",
+      "thinking": "Max",
+      "archived": false,
+      "protected": false,
+      "open": false,
+      "background": false,
+      "runtime": "idle",
+      "fresh": true,
+      "taskDisposition": "unknown",
+      "role": "Reviewer"
+    },
+    {
+      "host": "home-demo",
+      "id": "example-cwa",
+      "project": "p-cwa",
+      "workspace": "local-demo",
+      "title": "Experiment 08",
+      "state": "CLOSED",
+      "parent": null,
+      "provider": "Devin",
+      "model": "SWE-2",
+      "thinking": "Max",
+      "archived": false,
+      "protected": false,
+      "open": false,
+      "background": false,
+      "runtime": "closed",
+      "fresh": true,
+      "taskDisposition": "unknown",
+      "role": "Implementer"
+    },
+    {
+      "host": "home-demo",
+      "id": "example-a004",
+      "project": "p-enhanced",
+      "workspace": "local-demo",
+      "title": "Phase 4 Assistant",
+      "state": "ARCHIVED",
+      "parent": null,
+      "provider": "Devin",
+      "model": "SWE-2 Flash",
+      "thinking": "Medium",
+      "archived": true,
+      "protected": false,
+      "open": false,
+      "background": false,
+      "runtime": "closed",
+      "fresh": true,
+      "taskDisposition": "confirmed-demo",
+      "role": "Assistant"
+    },
+    {
+      "host": "home-demo",
+      "id": "example-a005",
+      "project": "p-enhanced",
+      "workspace": "local-demo",
+      "title": "Phase 4 Reviewer",
+      "state": "ARCHIVED",
+      "parent": null,
+      "provider": "Devin",
+      "model": "SWE-2.1",
+      "thinking": "Max",
+      "archived": true,
+      "protected": true,
+      "open": false,
+      "background": false,
+      "runtime": "closed",
+      "fresh": true,
+      "taskDisposition": "unknown",
+      "role": "Reviewer"
+    }
+  ],
+  "edgeCases": [
+    {
+      "case": "cross-project",
+      "purpose": "B03",
+      "agents": [
+        {
+          "host": "h1",
+          "id": "p",
+          "project": "alpha",
+          "workspace": "wa",
+          "parent": null,
+          "state": "IDLE"
+        },
+        {
+          "host": "h1",
+          "id": "c",
+          "project": "beta",
+          "workspace": "wb",
+          "parent": "p",
+          "state": "RUN"
+        }
+      ],
+      "expect": {
+        "actionableRows": 2,
+        "parentReferenceRows": 1,
+        "runDistinct": 1,
+        "cascadeAllowed": false
+      }
+    },
+    {
+      "case": "same-id-different-host",
+      "purpose": "B03",
+      "agents": [
+        {
+          "host": "h1",
+          "id": "same",
+          "project": "alpha",
+          "workspace": "shared",
+          "parent": null,
+          "state": "CLOSED"
+        },
+        {
+          "host": "h2",
+          "id": "same",
+          "project": "alpha",
+          "workspace": "shared",
+          "parent": null,
+          "state": "RUN"
+        }
+      ],
+      "expect": {
+        "actionableRows": 2,
+        "runDistinct": 1,
+        "onlyExactHostTarget": true
+      }
+    },
+    {
+      "case": "orphan-cycle",
+      "purpose": "B04",
+      "agents": [
+        {
+          "host": "h1",
+          "id": "orphan",
+          "project": "alpha",
+          "parent": "missing",
+          "state": "UNKNOWN"
+        },
+        {
+          "host": "h1",
+          "id": "A",
+          "project": "alpha",
+          "parent": "B",
+          "state": "CLOSED"
+        },
+        {
+          "host": "h1",
+          "id": "B",
+          "project": "alpha",
+          "parent": "A",
+          "state": "CLOSED"
+        }
+      ],
+      "expect": {
+        "noInfiniteRecursion": true,
+        "relationshipWarning": true,
+        "deleteBlocked": true
+      }
+    },
+    {
+      "case": "duplicate-row",
+      "purpose": "B04",
+      "agents": [
+        {
+          "host": "h1",
+          "id": "x",
+          "project": "alpha",
+          "parent": null,
+          "state": "RUN"
+        },
+        {
+          "host": "h1",
+          "id": "x",
+          "project": "alpha",
+          "parent": null,
+          "state": "RUN"
+        }
+      ],
+      "expect": {
+        "runDistinct": 1,
+        "noDuplicateActionableRow": true
+      }
+    },
+    {
+      "case": "parent-running-child-idle",
+      "purpose": "B05/B07",
+      "agents": [
+        {
+          "host": "h1",
+          "id": "m",
+          "project": "alpha",
+          "parent": null,
+          "state": "IDLE",
+          "waitEvidence": false
+        },
+        {
+          "host": "h1",
+          "id": "c",
+          "project": "alpha",
+          "parent": "m",
+          "state": "RUN"
+        }
+      ],
+      "expect": {
+        "parentPrimary": "IDLE",
+        "parentChildRun": 1,
+        "parentWaitInferred": false
+      }
+    },
+    {
+      "case": "turn-finished-task-unknown",
+      "purpose": "B06",
+      "agents": [
+        {
+          "host": "h1",
+          "id": "x",
+          "project": "alpha",
+          "parent": null,
+          "state": "TURN END",
+          "taskDisposition": "unknown"
+        }
+      ],
+      "expect": {
+        "taskDone": false
+      }
+    },
+    {
+      "case": "stale-connection",
+      "purpose": "B08/C06",
+      "agents": [
+        {
+          "host": "h1",
+          "id": "x",
+          "project": "alpha",
+          "parent": null,
+          "state": "DONE",
+          "runtime": "closed",
+          "fresh": false,
+          "archived": true
+        }
+      ],
+      "expect": {
+        "displayFreshness": "UNKNOWN",
+        "deleteBlocked": true
+      }
+    }
+  ],
+  "deleteExamples": [
+    {
+      "case": "safe-leaf",
+      "purpose": "C01",
+      "selected": [
+        {
+          "host": "home-demo",
+          "id": "example-a004"
+        }
+      ],
+      "expect": "eligible only if backend side-effect and complete snapshot verified"
+    },
+    {
+      "case": "protected-leaf",
+      "purpose": "C04",
+      "selected": [
+        {
+          "host": "home-demo",
+          "id": "example-a005"
+        }
+      ],
+      "expect": "blocked: protected"
+    },
+    {
+      "case": "root-with-children",
+      "purpose": "C02",
+      "selected": [
+        {
+          "host": "home-demo",
+          "id": "example-sv6"
+        }
+      ],
+      "expect": "blocked: children and open tab"
+    },
+    {
+      "case": "race-after-preview",
+      "purpose": "C05",
+      "selected": [
+        {
+          "host": "home-demo",
+          "id": "example-a004"
+        }
+      ],
+      "mutationBeforeCommit": {
+        "runtime": "running",
+        "state": "RUN"
+      },
+      "expect": "abort and re-preview"
+    },
+    {
+      "case": "unknown-effects",
+      "purpose": "C13",
+      "selected": [
+        {
+          "host": "home-demo",
+          "id": "example-a004"
+        }
+      ],
+      "apiCascadeUnknown": true,
+      "expect": "blocked: scope unsupported"
+    },
+    {
+      "case": "mixed-selection",
+      "purpose": "C08",
+      "selected": [
+        {
+          "host": "home-demo",
+          "id": "example-a004"
+        },
+        {
+          "host": "home-demo",
+          "id": "example-a005"
+        }
+      ],
+      "expect": "show both, require re-selection; do not silently delete one"
+    },
+    {
+      "case": "timeout",
+      "purpose": "C09/C10",
+      "selected": [
+        {
+          "host": "home-demo",
+          "id": "example-a004"
+        }
+      ],
+      "result": "timeout",
+      "expect": "unknown result; re-read exact target before any retry"
+    }
+  ],
+  "safeTabExamples": [
+    {
+      "case": "hide-active-parent",
+      "purpose": "S01",
+      "agent": {
+        "host": "home-demo",
+        "id": "example-svb"
+      },
+      "operation": "hide",
+      "expect": {
+        "tabVisible": false,
+        "runtime": "running",
+        "state": "RUN",
+        "archiveChanged": false,
+        "parentLinksChanged": false,
+        "childLinksChanged": false,
+        "notificationsPreserved": true
+      }
+    },
+    {
+      "case": "hide-running-child",
+      "purpose": "S02",
+      "agent": {
+        "host": "home-demo",
+        "id": "example-i1"
+      },
+      "operation": "hide",
+      "expect": {
+        "tabVisible": false,
+        "runtime": "running",
+        "state": "RUN",
+        "archiveChanged": false,
+        "parent": "example-sv6"
+      }
+    },
+    {
+      "case": "reopen-hidden",
+      "purpose": "S06",
+      "agent": {
+        "host": "home-demo",
+        "id": "example-i1"
+      },
+      "operation": "reopen",
+      "expect": {
+        "tabVisible": true,
+        "sameAgentId": true,
+        "newAgentCount": 0
+      }
+    },
+    {
+      "case": "reconnect-hidden",
+      "purpose": "S07",
+      "agent": {
+        "host": "home-demo",
+        "id": "example-i1"
+      },
+      "operation": "reconnect",
+      "expect": {
+        "tabVisible": false,
+        "noAutoOpen": true,
+        "runtimeUnchanged": true
+      }
+    },
+    {
+      "case": "unsafe-keyboard-interception",
+      "purpose": "S09/S11",
+      "standardShortcutMayArchive": true,
+      "verifiedLayoutOnly": false,
+      "expect": {
+        "overwriteShortcutWithoutApproval": false,
+        "markCloseSafe": false,
+        "disableUnsafePath": true
+      }
+    }
+  ]
+}

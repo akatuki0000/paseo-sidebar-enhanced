@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-alpha.26
+
+- The name editor opens adjacent to the selected session or group, below the row when space permits and above it near the bottom. The editor stays within the sidebar and preserves keyboard focus, Enter to save and Escape to cancel.
+
 ## 0.1.0-alpha.25
 
 - Fixed left-click opening for surviving sub-agents whose parent is missing. The hierarchy warning remains visible; the existing child conversation opens normally.

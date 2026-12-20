@@ -774,6 +774,40 @@ function Sidebar({
   }, []);
   const [rootSize, setRootSize] = useState({ w: 320, h: 600 });
   const [menuH, setMenuH] = useState(440);
+  const [renameAnchor, setRenameAnchor] = useState({ top: 90, bottom: 90 });
+  const [renameH, setRenameH] = useState(140);
+  function startRename(row: Row) {
+    const root = rootRef.current as HTMLElement | null;
+    const target =
+      typeof document === "undefined"
+        ? null
+        : document.getElementById("sbe-row-" + encodeURIComponent(row.key));
+    const rootRect = root?.getBoundingClientRect?.();
+    const rowRect =
+      rootRect && target && root?.contains?.(target)
+        ? target.getBoundingClientRect()
+        : null;
+    const fallback = menuAt?.y ?? 90;
+    setRenameAnchor(
+      rowRect && rootRect
+        ? { top: rowRect.top - rootRect.top, bottom: rowRect.bottom - rootRect.top }
+        : { top: fallback, bottom: fallback },
+    );
+    setRenameH(row.item ? 140 : 190);
+    setAlias(row.name);
+    setGroupName(s.groups[row.key] ?? "");
+    setMenuPage("rename");
+  }
+  // Prefer a panel directly below the row; flip above near the bottom of the sidebar.
+  const renameTop = Math.max(
+    4,
+    Math.min(
+      renameAnchor.bottom + 4 + renameH <= rootSize.h - 4
+        ? renameAnchor.bottom + 4
+        : renameAnchor.top - renameH - 4,
+      rootSize.h - renameH - 4,
+    ),
+  );
   // Place the floating menu at a pointer position given in viewport coordinates.
   function showMenu(r: Row, at?: { clientX?: number; clientY?: number }) {
     if (operationRef.current) return;
@@ -2373,11 +2407,7 @@ function Sidebar({
                 )}
               {menuItem(
                 d.item ? "名前を変更" : "表示名・グループ",
-                () => {
-                  setAlias(d.name);
-                  setGroupName(s.groups[d.key] ?? "");
-                  setMenuPage("rename");
-                },
+                () => startRename(d),
                 d.item ? "名前を変更" : "表示名・グループ",
               )}
               {d.item &&
@@ -2486,6 +2516,15 @@ function Sidebar({
       )}
       {d && !review && menuPage !== "menu" && (
         <View
+          nativeID={menuPage === "rename" ? "sbe-rename" : undefined}
+          onLayout={
+            menuPage === "rename"
+              ? (event) => {
+                  const height = event.nativeEvent.layout.height;
+                  if (height > 0 && Math.abs(height - renameH) > 1) setRenameH(height);
+                }
+              : undefined
+          }
           style={{
             ...card,
             borderTopWidth: 3,
@@ -2494,10 +2533,14 @@ function Sidebar({
             // instead of being squeezed above it; a long page scrolls inside the card.
             position: "absolute",
             zIndex: 50,
-            top: 4,
+            top: menuPage === "rename" ? renameTop : 4,
             left: 4,
             right: 4,
-            maxHeight: Math.max(220, rootSize.h - 8),
+            marginVertical: menuPage === "rename" ? 0 : card.marginVertical,
+            maxHeight:
+              menuPage === "rename"
+                ? Math.max(0, rootSize.h - 8)
+                : Math.max(220, rootSize.h - 8),
             backgroundColor: c.surface1,
             shadowColor: "#000",
             shadowOpacity: 0.35,

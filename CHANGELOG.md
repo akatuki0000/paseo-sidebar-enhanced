@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-alpha.31
+
+- Devin child sessions and new sessions created with a Paseo agent profile now deliver the profile's system prompt. Paseo stores `systemPrompt`, but `devin-acp` (an ACP provider) has no instruction field, so the model never saw it. For `devin-acp` the instructions are placed at the start of the first message as a `<system_prompt>` block (`withProfileInstructions`, client/operations.ts); other providers are untouched, and the profile card says so. An empty task still starts one wait-for-instructions turn. Sessions started from Paseo's own model picker are not affected by this plugin.
+
 ## 0.1.0-alpha.30
 
 - Fixed "親の Devin セッションIDを特定できません" when creating a Devin child session or reading Devin classification. Older Devin agents have no `nativeHandle` and store the plain Devin session name as `persistence.sessionId`; only the handle and the plugin-wrapped form were recognized. A new `devinSessionIdOf` accepts all three forms and is used by both the summary handler and the Devin annotation lookup. Unit test added; nothing different is sent to Devin.

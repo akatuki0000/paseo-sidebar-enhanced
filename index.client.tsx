@@ -3147,6 +3147,11 @@ function Sidebar({
                             <Text style={label}>{plan.provider} / {plan.model}</Text>
                             <Text style={label}>Mode: {plan.mode ?? "既定"} · Thinking: {plan.thinking ?? "既定"}</Text>
                             <Text style={panelHint}>プロファイルの設定を自動適用します。</Text>
+                            {plan.provider === "devin-acp" && plan.profile.systemPrompt?.trim() && (
+                              <Text style={panelHint}>
+                                Devin にはシステムプロンプトの受け口がないため、プロファイルの指示を最初のメッセージの先頭に付けます（指示が空でも、指示待ちの1ターンが発生します）。
+                              </Text>
+                            )}
                           </View>
                         )}
                       </>

@@ -322,3 +322,16 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   assert.equal(devinSessionIdOf(mk("devin-acp", { provider: "devin-acp", sessionId: "plugin:{bad" })), null);
   console.log("PASS Devin session id from every stored form");
 }
+{
+  const { withProfileInstructions } = await import("../client/operations.ts");
+  const plan = (provider, systemPrompt) => ({ provider, profile: { id: "p", name: "Orchestrator", provider, systemPrompt } });
+  const out = withProfileInstructions(plan("devin-acp", "  Call the implementer and reviewer.  "), "do the task");
+  assert(out.startsWith("<system_prompt"), "profile instructions lead the first message");
+  assert(out.includes("Orchestrator") && out.includes("Call the implementer and reviewer."));
+  assert(out.endsWith("</system_prompt>\n\ndo the task"), "the task follows the instructions");
+  assert(withProfileInstructions(plan("devin-acp", "x"), "").includes("最初のタスクはまだありません"));
+  assert.equal(withProfileInstructions(plan("codex", "x"), "task"), "task", "providers with a native field are untouched");
+  assert.equal(withProfileInstructions(plan("devin-acp", "  "), "task"), "task");
+  assert.equal(withProfileInstructions({ provider: "devin-acp" }, "task"), "task");
+  console.log("PASS profile instructions reach Devin through the first message");
+}

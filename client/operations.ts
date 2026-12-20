@@ -76,6 +76,25 @@ export async function prepareChild(
   };
 }
 
+// Devin (a generic ACP provider) has no system-prompt field, so a profile's
+// systemPrompt would be accepted by Paseo and never reach the model. For Devin the
+// instructions are therefore placed at the start of the first message, the same
+// way the client already attaches <parent_session_context>.
+export function withProfileInstructions(plan: ChildPlan, prompt: string) {
+  const system = plan.profile?.systemPrompt?.trim();
+  if (!system || plan.provider !== "devin-acp") return prompt;
+  const task = prompt.trim();
+  return (
+    "<system_prompt note=\"Paseo agent profile '" +
+    (plan.profile?.name ?? "") +
+    "' instructions, attached by the user's client. Follow them as system-level instructions for this whole session.\">\n" +
+    system +
+    "\n</system_prompt>\n\n" +
+    (task ||
+      "（最初のタスクはまだありません。上記の指示を踏まえ、ユーザーの最初の指示を待ってください。）")
+  );
+}
+
 export async function createChild(
   api: PaseoApi,
   plan: ChildPlan,
@@ -91,8 +110,8 @@ export async function createChild(
   if (
     !plan.independent &&
     (latest.provider !== plan.provider ||
-    latest.model !== plan.model ||
-    latest.mode !== plan.mode ||
+      latest.model !== plan.model ||
+      latest.mode !== plan.mode ||
       latest.thinking !== plan.thinking)
   ) {
     throw new Error("親の設定が変化しました。再確認してください");
@@ -113,7 +132,7 @@ export async function createChild(
         : {}),
     },
     title: title.trim() || undefined,
-    prompt: prompt.trim() || undefined,
+    prompt: withProfileInstructions(plan, prompt).trim() || undefined,
     background: false,
   });
   return handle.id;

@@ -3588,8 +3588,6 @@ function ProfileInstructionsItem({ theme, host }: PluginComposerItemProps) {
   const active =
     composer.context !== "agent" && !!provider && providers.includes(provider);
   const [profiles, setProfiles] = useState<AgentProfile[] | null>(null);
-  const [open, setOpen] = useState(false);
-  const [done, setDone] = useState("");
   useEffect(() => {
     if (!active) return;
     let live = true;
@@ -3612,76 +3610,46 @@ function ProfileInstructionsItem({ theme, host }: PluginComposerItemProps) {
     .filter((p) => p.provider === provider && p.systemPrompt?.trim())
     .sort((a, b) => Number(same(b)) - Number(same(a)));
   if (!mine.length) return null;
-  const insert = (p: AgentProfile) => {
-    composer.setPrompt(
-      insertProfileInstructions(
-        composer.prompt,
-        profileInstructionBlock(p.name, p.systemPrompt ?? ""),
-      ),
-    );
-    setDone("「" + p.name + "」の指示を入力欄の先頭に入れました");
-    setOpen(false);
-  };
+  // One fixed-size pill per profile, with no list and no text that changes: the toolbar measures
+  // its items and hides one that grows, so a popup list or a changing label made the button vanish.
+  const current = (p: AgentProfile) =>
+    composer.prompt.includes("Paseo agent profile '" + p.name + "' instructions");
   return (
-    <View style={{ gap: 6 }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="プロファイル指示を入れる"
-        onPress={() => setOpen(!open)}
-        style={{
-          alignSelf: "flex-start",
-          borderWidth: 1,
-          borderColor: open ? c.accent : controls.border,
-          backgroundColor: controls.button,
-          borderRadius: 999,
-          paddingHorizontal: 10,
-          paddingVertical: 4,
-        }}
-      >
-        <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "600" }}>
-          プロファイル指示を入れる
-        </Text>
-      </Pressable>
-      {done !== "" && !open && (
-        <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{done}</Text>
-      )}
-      {open && (
-        <View
+    <View style={{ flexDirection: "row", gap: 6, flexShrink: 0 }}>
+      {mine.map((p) => (
+        <Pressable
+          key={p.id}
+          accessibilityRole="button"
+          accessibilityLabel={"プロファイル指示 " + p.name}
+          onPress={() =>
+            composer.setPrompt(
+              insertProfileInstructions(
+                composer.prompt,
+                profileInstructionBlock(p.name, p.systemPrompt ?? ""),
+              ),
+            )
+          }
           style={{
-            borderWidth: 1,
-            borderColor: c.surface2,
-            backgroundColor: c.surface1,
-            borderRadius: 8,
-            padding: 6,
-            gap: 4,
+            borderWidth: current(p) ? 2 : 1,
+            borderColor: current(p) || same(p) ? c.accent : controls.border,
+            backgroundColor: current(p) ? c.accent : controls.button,
+            borderRadius: 999,
+            paddingHorizontal: 10,
+            paddingVertical: 4,
           }}
         >
-          <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
-            このプロバイダーにはシステムプロンプトの受け口がないため、指示を入力欄の先頭に入れます。
+          <Text
+            numberOfLines={1}
+            style={{
+              color: current(p) ? "#ffffff" : c.foreground,
+              fontSize: 12,
+              fontWeight: "600",
+            }}
+          >
+            {"指示: " + p.name}
           </Text>
-          {mine.map((p) => (
-            <Pressable
-              key={p.id}
-              accessibilityRole="button"
-              accessibilityLabel={"プロファイル指示 " + p.name}
-              onPress={() => insert(p)}
-              style={{
-                borderWidth: 1,
-                borderColor: same(p) ? c.accent : controls.border,
-                backgroundColor: controls.button,
-                borderRadius: 6,
-                paddingHorizontal: 8,
-                paddingVertical: 5,
-              }}
-            >
-              <Text style={{ color: c.foreground, fontSize: 12.5 }}>
-                {p.name}
-                {same(p) ? "（現在の設定と一致）" : ""}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-      )}
+        </Pressable>
+      ))}
     </View>
   );
 }

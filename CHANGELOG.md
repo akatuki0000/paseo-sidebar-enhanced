@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-alpha.33
+
+- Fix: the new-session composer button (alpha.32) disappeared a moment after it was pressed. Paseo's composer toolbar measures its items and hides one that changes size; the popup list and the changing label did exactly that. There is now one fixed-size pill per profile ("指示: <name>", profiles matching the current model, mode and thinking first); pressing it puts that profile's instructions at the start of the prompt, and the pill of the profile already in the prompt is filled with the accent colour. Pressing another pill replaces the block. The SDK gives composer items no popover (only agent-tab pills have one), so a list cannot be shown from here.
+
 ## 0.1.0-alpha.32
 
 - New-session composer button "プロファイル指示を入れる": Paseo's own model picker copies a profile's settings, but a provider without a system-prompt field (Devin over ACP) never receives the profile's system prompt, and the SDK offers no hook to change the first message. When the screen's provider is one of the listed providers, the button lists that provider's profiles that have a system prompt (profiles matching the current model, mode and thinking first) and puts the chosen profile's instructions, in the same `<system_prompt>` block the child-session dialog uses, at the start of the prompt, where it can be read and edited. Choosing again replaces the block instead of stacking it. Plugins cannot read which profile was picked in the model picker, so the profile is chosen again here.

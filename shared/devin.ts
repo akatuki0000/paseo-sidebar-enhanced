@@ -32,3 +32,13 @@ export const summarizeParent = defineRpc({
   input: z.object({ parent: z.string().uuid(), workspace: z.string() }),
   output: z.object({ summary: z.string() }),
 });
+// Providers that run Devin CLI over ACP: Paseo's built-in one and the Devin ACP Bridge ones
+// (devin-dab, devin-dab-review). They share the Devin session ids, so every Devin feature of the
+// sidebar (folders, parents, resume, summaries, child sessions) treats them alike.
+export const DEVIN_PROVIDER_IDS: readonly string[] = [
+  "devin-acp",
+  "devin-dab",
+  "devin-dab-review",
+];
+export const isDevinProvider = (p: string | null | undefined): boolean =>
+  typeof p === "string" && DEVIN_PROVIDER_IDS.includes(p);

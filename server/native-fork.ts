@@ -5,6 +5,7 @@ import type {
   NativeForkTarget,
 } from "../shared/native-fork.ts";
 import { listDirectory, type PaseoApi, type PaseoAgent } from "./lifecycle.ts";
+import { isDevinProvider } from "../shared/devin.ts";
 
 export const nativeIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
 export function encodeNativeId(id: string) {
@@ -14,8 +15,8 @@ export function encodeNativeId(id: string) {
 }
 export function nativeIdOf(a: PaseoAgent): string | null {
   if (
-    a.provider !== "devin-acp" ||
-    a.persistence?.provider !== "devin-acp" ||
+    !isDevinProvider(a.provider) ||
+    a.persistence?.provider !== a.provider ||
     !a.persistence.sessionId.startsWith("plugin:")
   )
     return null;
@@ -38,14 +39,14 @@ export function nativeIdOf(a: PaseoAgent): string | null {
 // nativeHandle) the plain sessionId, which is the Devin slug itself.
 const plainSlug = /^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/;
 export function devinSessionIdOf(a: PaseoAgent): string | null {
-  if (a.provider !== "devin-acp") return null;
+  if (!isDevinProvider(a.provider)) return null;
   const handle = a.persistence?.nativeHandle;
   if (typeof handle === "string" && nativeIdPattern.test(handle)) return handle;
   const wrapped = nativeIdOf(a);
   if (wrapped) return wrapped;
   const sid = a.persistence?.sessionId;
   if (
-    a.persistence?.provider === "devin-acp" &&
+    a.persistence?.provider === a.provider &&
     typeof sid === "string" &&
     !sid.startsWith("plugin:") &&
     plainSlug.test(sid)
@@ -127,7 +128,7 @@ export async function checkForkTarget(api: PaseoApi, input: NativeForkTarget) {
   const directory = await listDirectory(api);
   for (const a of directory.values()) {
     if (
-      a.provider === "devin-acp" &&
+      isDevinProvider(a.provider) &&
       (nativeIdOf(a) === input.forkId ||
         a.persistence?.nativeHandle === input.forkId ||
         a.persistence?.sessionId === encodeNativeId(input.forkId))

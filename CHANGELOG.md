@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-alpha.34
+
+- Devin ACP Bridge (DAB, `devin-dab` / `devin-dab-review`) support. Every Devin feature used to check for the provider id `devin-acp` exactly, so sessions of a profile switched to `devin-dab` lost the Devin folder/parent import, the parent summary, Devin child sessions and the "Devin 子セッションを作成" menu item. A shared list (`DEVIN_PROVIDER_IDS` in `shared/devin.ts`: `devin-acp`, `devin-dab`, `devin-dab-review`) now decides what counts as Devin; the persisted provider must still equal the agent's own provider.
+- The parent summary finds the real `devin` executable from the bridge's own `dab.json` (`agent.exe`, in `DAB_STATE_DIR` or `~/.devin-acp-bridge`) when no `devin-acp` provider command is configured; the bridge's provider command itself is a node proxy and cannot be used. `devinCommand` moved to `server/devin-command.ts`.
+- The legacy native-fork import passes the parent's own provider instead of a fixed `devin-acp`.
+- The profile-instruction injection (alpha.31/32) stays limited to `devin-acp` by default, so a bridge provider, which delivers the profile itself, never gets it twice. If the bridge runs with `deliveryOwner: "external"`, add `devin-dab` to the setting "指示を付けるプロバイダー".
+- Tests: the isolated scenarios can run as a bridge provider (`LAB_DEVIN_PROVIDER=devin-dab node tests/isolated.mjs --native-fork-ui --profile`, also `--native-fork`); a unit test covers the provider list, the three session-id forms and the executable lookup. Not verified against a real bridge: the stored form of a `devin-dab` agent (`persistence`) is assumed to be the same as `devin-acp`.
+
 ## 0.1.0-alpha.33
 
 - Fix: the new-session composer button (alpha.32) disappeared a moment after it was pressed. Paseo's composer toolbar measures its items and hides one that changes size; the popup list and the changing label did exactly that. There is now one fixed-size pill per profile ("指示: <name>", profiles matching the current model, mode and thinking first); pressing it puts that profile's instructions at the start of the prompt, and the pill of the profile already in the prompt is filled with the accent colour. Pressing another pill replaces the block. The SDK gives composer items no popover (only agent-tab pills have one), so a list cannot be shown from here.

@@ -27,7 +27,11 @@ import {
   type LifecycleRequest,
 } from "./shared/lifecycle.ts";
 import { validateLeaf } from "./server/lifecycle.ts";
-import { devinAnnotations, summarizeParent } from "./shared/devin.ts";
+import {
+  devinAnnotations,
+  isDevinProvider,
+  summarizeParent,
+} from "./shared/devin.ts";
 import { readDevinAnnotations } from "./server/devin-state.ts";
 import { readDevinUsage } from "./server/devin-usage.ts";
 import { z } from "zod";
@@ -175,7 +179,7 @@ export default function contribute(server: PluginServerContext) {
         ids.slice(i, i + 8).map(async (id) => {
           try {
             const a = (await paseo.agents.ref(id).refresh())?.agent;
-            if (!a || a.provider !== "devin-acp") return;
+            if (!a || !isDevinProvider(a.provider)) return;
             const native = devinSessionIdOf(a);
             if (native) natives[id] = native;
           } catch {
@@ -191,7 +195,7 @@ export default function contribute(server: PluginServerContext) {
     const a = (await paseo.agents.ref(input.parent).refresh())?.agent;
     if (!a || a.workspaceId !== input.workspace)
       throw Error("親セッションを確認できません");
-    if (a.provider !== "devin-acp")
+    if (!isDevinProvider(a.provider))
       throw Error("Devin のセッションだけが対象です");
     if (a.archivedAt) throw Error("保管済みのセッションは対象外です");
     if (a.status === "running" || a.pendingPermissions.length)
@@ -272,7 +276,7 @@ export default function contribute(server: PluginServerContext) {
           "import",
           encodeNativeId(request.forkId),
           "--provider",
-          "devin-acp",
+          parent.provider,
           "--cwd",
           parent.cwd,
           "--label",

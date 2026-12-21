@@ -352,3 +352,41 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   assert(again.endsWith("\n\nmy task"));
   console.log("PASS profile instruction providers setting and composer insertion");
 }
+{
+  // Devin ACP Bridge providers (devin-dab, devin-dab-review) are Devin providers too.
+  const { isDevinProvider, DEVIN_PROVIDER_IDS } = await import("../shared/devin.ts");
+  const { devinSessionIdOf, encodeNativeId } = await import("../server/native-fork.ts");
+  assert(isDevinProvider("devin-acp") && isDevinProvider("devin-dab") && isDevinProvider("devin-dab-review"));
+  assert(!isDevinProvider("codex") && !isDevinProvider("") && !isDevinProvider(undefined) && !isDevinProvider(null));
+  assert.deepEqual([...DEVIN_PROVIDER_IDS], ["devin-acp", "devin-dab", "devin-dab-review"]);
+  const mk = (provider, persistence) => ({ provider, persistence });
+  for (const provider of ["devin-dab", "devin-dab-review"]) {
+    assert.equal(devinSessionIdOf(mk(provider, { provider, sessionId: "sample-slug", nativeHandle: "sample-slug" })), "sample-slug");
+    assert.equal(devinSessionIdOf(mk(provider, { provider, sessionId: "legacy-slug" })), "legacy-slug");
+    assert.equal(devinSessionIdOf(mk(provider, { provider, sessionId: encodeNativeId("wrapped-slug") })), "wrapped-slug");
+  }
+  // The persisted provider must match the agent's own provider.
+  assert.equal(devinSessionIdOf(mk("devin-dab", { provider: "devin-acp", sessionId: "legacy-slug" })), null);
+  assert.equal(devinSessionIdOf(mk("codex", { provider: "codex", sessionId: "legacy-slug" })), null);
+  // Without a devin-acp provider, the Devin executable comes from the bridge's own config.
+  const { devinCommand } = await import("../server/devin-command.ts");
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const state = mkdtempSync(join(tmpdir(), "sbe-dab-"));
+  const savedState = process.env.DAB_STATE_DIR, savedCmd = process.env.PASEO_SBE_DEVIN_CMD;
+  try {
+    delete process.env.PASEO_SBE_DEVIN_CMD;
+    process.env.DAB_STATE_DIR = state;
+    writeFileSync(join(state, "dab.json"), JSON.stringify({ agent: { exe: "X:\\sample\\devin.exe", args: ["acp"] } }));
+    assert.deepEqual(await devinCommand(undefined), ["X:\\sample\\devin.exe"]);
+    writeFileSync(join(state, "dab.json"), "{ broken");
+    const fallback = await devinCommand(undefined).catch(() => null);
+    assert(fallback === null || !fallback[0].startsWith("X:"));
+  } finally {
+    if (savedState === undefined) delete process.env.DAB_STATE_DIR; else process.env.DAB_STATE_DIR = savedState;
+    if (savedCmd !== undefined) process.env.PASEO_SBE_DEVIN_CMD = savedCmd;
+    rmSync(state, { recursive: true, force: true });
+  }
+  console.log("PASS Devin Bridge providers are treated as Devin");
+}

@@ -67,7 +67,11 @@ import {
   type PluginComposerItemProps,
 } from "@getpaseo/plugin/client";
 import { tree, key, flatten, type Row } from "./client/tree.ts";
-import { devinAnnotations, summarizeParent } from "./shared/devin.ts";
+import {
+  devinAnnotations,
+  isDevinProvider,
+  summarizeParent,
+} from "./shared/devin.ts";
 import { agentGroup, workspaceGroup, adapt } from "./client/adapter.ts";
 const schema = z.object({
   pins: z.array(z.string()).default([]),
@@ -458,7 +462,7 @@ function Sidebar({
         .filter(
           (a) =>
             a.host === protectionHostId &&
-            a.provider === "devin-acp" &&
+            isDevinProvider(a.provider) &&
             /^[0-9a-f-]{36}$/i.test(a.id),
         )
         .map((a) => a.id)
@@ -2622,7 +2626,7 @@ function Sidebar({
               {menuItem("上へ", () => moveRow(d, -1))}
               {menuItem("下へ", () => moveRow(d, 1))}
               {d.item && menuItem("会話履歴", () => void startHistory(d))}
-              {d.item?.provider === "devin-acp" &&
+              {d.item && isDevinProvider(d.item.provider) &&
                 !d.item.archived &&
                 menuItem(
                   "Devin 子セッションを作成",

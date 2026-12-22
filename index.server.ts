@@ -38,8 +38,14 @@ import { z } from "zod";
 import {
   devinCommand,
   readTranscript,
+  serializeTranscript,
   summarizeTranscript,
+  TRANSCRIPT_LIMIT,
 } from "./server/devin-summary.ts";
+import {
+  isSessionLocked,
+  timelineMessages,
+} from "./server/timeline-transcript.ts";
 
 export default function contribute(server: PluginServerContext) {
   const pending = new Map<
@@ -209,7 +215,20 @@ export default function contribute(server: PluginServerContext) {
     // The parent receives no prompt: its transcript is read with session/load and
     // summarized by a separate summarizer session, as Devin Desktop does.
     const command = await devinCommand(process.env.PASEO_HOME);
-    const transcript = await readTranscript(command, native, a.cwd);
+    let transcript: string;
+    try {
+      transcript = await readTranscript(command, native, a.cwd);
+    } catch (e) {
+      if (!isSessionLocked(e)) throw e;
+      // Paseo has the parent open, so its own copy of the conversation is at hand.
+      transcript = serializeTranscript(
+        await timelineMessages(paseo, a.id, TRANSCRIPT_LIMIT),
+      );
+      if (!transcript)
+        throw Error(
+          "親セッションは別のプロセスで開かれており、Paseo にも会話履歴がありません。Devin Desktop などで開いている場合は閉じてから、もう一度作成してください",
+        );
+    }
     return { summary: await summarizeTranscript(command, transcript) };
   });
   server.handle(prepareNativeFork, async (input, { paseo }) => {

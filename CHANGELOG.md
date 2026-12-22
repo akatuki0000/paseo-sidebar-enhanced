@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-alpha.35
+
+- Fix: the parent summary of a Devin child session failed with "Session '…' is already open in another process" whenever Paseo itself had the parent open (an idle parent, or a parent whose chat was just opened). Devin allows one process per session, and the summary read the parent with `session/load` in a second one. In that case the conversation is now read from Paseo's own history (`server/timeline-transcript.ts`, read only) and summarized as before; the parent still receives no prompt. Stopped parents keep using `session/load`.
+
 ## 0.1.0-alpha.34
 
 - Devin ACP Bridge (DAB, `devin-dab` / `devin-dab-review`) support. Every Devin feature used to check for the provider id `devin-acp` exactly, so sessions of a profile switched to `devin-dab` lost the Devin folder/parent import, the parent summary, Devin child sessions and the "Devin 子セッションを作成" menu item. A shared list (`DEVIN_PROVIDER_IDS` in `shared/devin.ts`: `devin-acp`, `devin-dab`, `devin-dab-review`) now decides what counts as Devin; the persisted provider must still equal the agent's own provider.

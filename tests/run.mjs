@@ -390,3 +390,26 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   }
   console.log("PASS Devin Bridge providers are treated as Devin");
 }
+{
+  // Parent already open in Paseo: the transcript comes from Paseo's own timeline.
+  const { isSessionLocked, timelineMessages } = await import("../server/timeline-transcript.ts");
+  assert(isSessionLocked(Error("Session 'sample-slug' is already open in another process. Close the other instance before opening it here.")));
+  assert(!isSessionLocked(Error("session/load が時間内に終わりませんでした")));
+  const e = (type, text) => ({ item: { type, text } });
+  const pages = [
+    { agentId: "a", hasOlder: true, startCursor: { epoch: "e", seq: 5 }, entries: [e("assistant_message", "a2"), e("tool_call"), e("assistant_message", "a3")] },
+    { agentId: "a", hasOlder: false, startCursor: null, entries: [e("user_message", "u1"), e("assistant_message", "a1"), e("user_message", "u2")] },
+  ];
+  const calls = [];
+  const api = (list) => ({ agents: { ref: () => ({ timeline: { refetch: async (o) => (calls.push(o), list[calls.length - 1]) } }) } });
+  assert.deepEqual(await timelineMessages(api(pages), "a", 1000), [
+    { role: "User", text: "u1" }, { role: "Assistant", text: "a1" }, { role: "User", text: "u2" }, { role: "Assistant", text: "a2\n\na3" },
+  ]);
+  assert.deepEqual(calls.map((c) => c.direction), ["tail", "before"]);
+  calls.length = 0;
+  await timelineMessages(api(pages), "a", 3);
+  assert.equal(calls.length, 1, "stops once the limit is filled");
+  calls.length = 0;
+  await assert.rejects(timelineMessages(api([{ agentId: "a", error: "x", entries: [] }]), "a", 10), /会話履歴を読み取れません/);
+  console.log("PASS transcript from the Paseo history when the parent is open");
+}

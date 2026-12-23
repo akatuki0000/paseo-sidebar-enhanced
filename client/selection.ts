@@ -1,7 +1,7 @@
 import { flatten, type Row } from "./tree.ts";
 
-// Checked rows, and the parents whose last click left only themselves checked.
-export type Selection = { selected: string[]; alone: string[] };
+// Checked rows, and the parents whose last click left a part of their family checked.
+export type Selection = { selected: string[]; stepped: string[] };
 // The row and every session under it that the list can show. Rows left out by the search or the
 // state filter are not touched, so nothing out of sight gets checked.
 export const family = (row: Row) =>
@@ -14,16 +14,17 @@ const ancestors = (row: Row) => {
   return keys;
 };
 // One row, checked or unchecked by itself.
-export function toggleOne(row: Row, { selected, alone }: Selection): Selection {
+export function toggleOne(row: Row, { selected, stepped }: Selection): Selection {
   const touched = new Set([row.key, ...ancestors(row)]);
   return {
     selected: selected.includes(row.key)
       ? selected.filter((k) => k !== row.key)
       : [...selected, row.key],
-    alone: alone.filter((k) => !touched.has(k)),
+    stepped: stepped.filter((k) => !touched.has(k)),
   };
 }
-// A click on the checkbox. With sessions under the row it goes: all of them, the row only, none.
+// A click on the checkbox. With sessions under the row it goes: all of them, the row only,
+// those under it only, none.
 // After any other change below the row it starts again at "all".
 export function cycle(row: Row, now: Selection): Selection {
   const keys = family(row);
@@ -32,14 +33,19 @@ export function cycle(row: Row, now: Selection): Selection {
     checked = now.selected.filter((k) => mine.has(k)),
     rest = now.selected.filter((k) => !mine.has(k)),
     touched = new Set([...keys, ...ancestors(row)]),
-    alone = now.alone.filter((k) => !touched.has(k));
+    stepped = now.stepped.filter((k) => !touched.has(k));
   if (checked.length === keys.length)
-    return { selected: [...rest, row.key], alone: [...alone, row.key] };
-  if (
-    checked.length === 1 &&
-    checked[0] === row.key &&
-    now.alone.includes(row.key)
-  )
-    return { selected: rest, alone };
-  return { selected: [...rest, ...keys], alone };
+    return { selected: [...rest, row.key], stepped: [...stepped, row.key] };
+  // The same rows checked one by one are not a step of this.
+  if (now.stepped.includes(row.key)) {
+    const self = checked.includes(row.key);
+    if (self && checked.length === 1)
+      return {
+        selected: [...rest, ...keys.filter((k) => k !== row.key)],
+        stepped: [...stepped, row.key],
+      };
+    if (!self && checked.length === keys.length - 1)
+      return { selected: rest, stepped };
+  }
+  return { selected: [...rest, ...keys], stepped };
 }

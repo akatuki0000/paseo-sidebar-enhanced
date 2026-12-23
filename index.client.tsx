@@ -625,14 +625,11 @@ function Sidebar({
       : []
     ).map((r) => [r.id, r.reasons.join(" / ")]),
   );
-  // Parents left checked alone by their last click; see cycle().
-  const alone = React.useRef<string[]>([]);
+  // Parents in the middle of their checkbox steps; see cycle().
+  const stepped = React.useRef<string[]>([]);
   const change = (step: (row: Row, now: Selection) => Selection, row: Row) => {
-    const next = step(row, {
-      selected,
-      alone: alone.current.filter((k) => selected.includes(k)),
-    });
-    alone.current = next.alone;
+    const next = step(row, { selected, stepped: stepped.current });
+    stepped.current = next.stepped;
     select(next.selected);
   };
   // Checks a row and those under it. Folded ones are opened, so every checked row is in sight.
@@ -2109,7 +2106,8 @@ function Sidebar({
                     (x) => x.key === choiceAnchor.current,
                   ),
                   end = data.findIndex((x) => x.key === r.key);
-                if (start >= 0 && end >= 0)
+                if (start >= 0 && end >= 0) {
+                  stepped.current = [];
                   select([
                     ...new Set([
                       ...selected,
@@ -2119,6 +2117,7 @@ function Sidebar({
                         .map((x) => x.key),
                     ]),
                   ]);
+                }
               } else change(toggleOne, r);
               choiceAnchor.current = r.key;
               return;
@@ -3651,7 +3650,11 @@ function Sidebar({
                   {s.pins.includes(id) || s.locks.includes(id) ? "保護" : ""}{" "}
                   {checks.get(id)}
                 </Text>
-                {button("解除", () => select(toggle(selected, id)))}
+                {button("解除", () => {
+                  const row = rows.get(id);
+                  if (row) change(toggleOne, row);
+                  else select(toggle(selected, id));
+                })}
               </View>
             );
           }}
@@ -3677,6 +3680,7 @@ function Sidebar({
           review,
         )}
         {button("全解除", () => {
+          stepped.current = [];
           select([]);
           preview(false);
         })}

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-alpha.40
+
+- The checkbox of a session with sessions under it has one more step: everything under it, the session only, only those under it, nothing.
+
 ## 0.1.0-alpha.39
 
 - The checkbox of a session with sessions under it goes through three steps: everything under it, the session only, nothing. After a change below it, the next click checks everything again. Folded sessions open when they are checked this way; sessions left out by the search or the state filter are not checked.

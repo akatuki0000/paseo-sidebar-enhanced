@@ -667,7 +667,7 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   console.log("PASS Devin rules, skills and MCP states without their commands");
 }
 {
-  // Checkbox of a parent: all under it, itself only, none.
+  // Checkbox of a parent: all under it, itself only, those under it only, none.
   const { cycle, family, toggleOne } = await import("../client/selection.ts");
   const s = (id, parent = null, state = "IDLE") => ({ host: "h", id, project: "p", workspace: "w", parent, title: id, state });
   const items = [s("top"), s("kid", "top"), s("kid2", "top", "RUN"), s("grand", "kid"), s("great", "grand"), s("other")];
@@ -675,26 +675,35 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   const k = (id) => key("h", id), row = (id) => rows.get(k(id));
   const names = (x) => x.selected.map((v) => JSON.parse(v)[1]).sort().join();
   const all = "grand,great,kid,kid2,top";
-  let x = { selected: [k("other")], alone: [] };
+  let x = { selected: [k("other")], stepped: [] };
   x = cycle(row("top"), x); assert.equal(names(x), "grand,great,kid,kid2,other,top");
   x = cycle(row("top"), x); assert.equal(names(x), "other,top");
+  x = cycle(row("top"), x); assert.equal(names(x), "grand,great,kid,kid2,other");
   x = cycle(row("top"), x); assert.equal(names(x), "other");
   x = cycle(row("top"), x); assert.equal(names(x), "grand,great,kid,kid2,other,top");
   // Unchecking one below starts again at "all".
   x = cycle(row("kid2"), x); assert.equal(names(x), "grand,great,kid,other,top");
   x = cycle(row("top"), x); assert.equal(names(x), "grand,great,kid,kid2,other,top");
   // Even when only the parent is left that way, or a row below was checked in between.
-  const start = { selected: [], alone: [] };
+  const start = { selected: [], stepped: [] };
   let y = cycle(row("grand"), start); assert.equal(names(y), "grand,great");
   y = cycle(row("great"), y); assert.equal(names(y), "grand");
   y = cycle(row("grand"), y); assert.equal(names(y), "grand,great");
   y = cycle(row("grand"), y); assert.equal(names(y), "grand");
   y = cycle(row("great"), cycle(row("great"), y)); assert.equal(names(y), "grand");
   assert.equal(names(cycle(row("grand"), y)), "grand,great");
-  // A parent in the middle leaves the rest alone; a parent checked by itself first goes to "all".
+  // Those under it only, reached by hand: starts at "all"; changed after the step: the same.
+  assert.equal(names(cycle(row("top"), toggleOne(row("top"), cycle(row("top"), start)))), all);
+  y = cycle(row("top"), cycle(row("top"), cycle(row("top"), start))); assert.equal(names(y), "grand,great,kid,kid2");
+  assert.equal(names(cycle(row("top"), cycle(row("great"), y))), all);
+  // One session under it: the row, then the one below, then none.
+  y = cycle(row("grand"), cycle(row("grand"), start)); assert.equal(names(y), "grand");
+  y = cycle(row("grand"), y); assert.equal(names(y), "great");
+  assert.equal(names(cycle(row("grand"), y)), "");
+  // A parent in the middle leaves the rest stepped; a parent checked by itself first goes to "all".
   assert.equal(names(cycle(row("kid"), cycle(row("top"), start))), "kid,kid2,top");
   assert.equal(names(cycle(row("top"), toggleOne(row("top"), start))), all);
   // Rows the filter leaves out are not checked.
   assert.deepEqual(family(tree(items, [], false, "", "RUN").rows.get(k("top"))), [k("top"), k("kid2")]);
-  console.log("PASS parent checkbox: all, itself, none");
+  console.log("PASS parent checkbox: all, itself, those under it, none");
 }

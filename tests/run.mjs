@@ -413,3 +413,60 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   await assert.rejects(timelineMessages(api([{ agentId: "a", error: "x", entries: [] }]), "a", 10), /会話履歴を読み取れません/);
   console.log("PASS transcript from the Paseo history when the parent is open");
 }
+{
+  // Activity panel: which files of a session count as its outputs.
+  const { mentionedPaths, isOutputPath, createdPath, collect, readActivity, runningSubagents } =
+    await import("../client/activity.ts");
+  assert.deepEqual(
+    mentionedPaths(
+      "[a](file:///C:/work/a%20b.md) [b](docs/b.md:12) [c](<out/c d.pdf>) [w](https://x.test/w.md) `docs/d.md` `README.md` `npm run x/y.md` `src/*.md`\n```\n[no](no/code.md) `no/code2.md`\n```\n[z](z/e(1).md#top)",
+    ),
+    ["C:/work/a b.md", "docs/b.md", "out/c d.pdf", "docs/d.md", "z/e(1).md"],
+  );
+  assert(isOutputPath("C:/w/report.md") && isOutputPath("C:/w/.artifacts/r.HTML"));
+  for (const p of ["C:/w/a.ts", "C:/w/node_modules/x/README.md", "C:/w/.git/a.md", "/tmp/a.md", "C:/u/.claude/plans/a.md", "C:/w/CLAUDE.md", "C:/w/.md"])
+    assert(!isOutputPath(p), p);
+  const call = (detail, status = "completed", callId = "c") => ({ type: "tool_call", callId, name: "t", status, detail });
+  assert.equal(createdPath(call({ type: "write", filePath: "a.md" })), "a.md");
+  assert.equal(createdPath(call({ type: "edit", filePath: "a.md", newString: "x" })), "a.md");
+  assert.equal(createdPath(call({ type: "edit", filePath: "a.md", oldString: "y", newString: "x" })), null);
+  assert.equal(createdPath(call({ type: "edit", filePath: "a.md" })), null);
+  assert.equal(createdPath(call({ type: "write", filePath: "a.md" }, "failed")), null);
+  const rows = [
+    { seq: 1, item: call({ type: "write", filePath: "C:\\w\\one.md" }) },
+    { seq: 2, item: call({ type: "write", filePath: "C:\\w\\src\\x.ts" }) },
+    { seq: 3, item: call({ type: "write", filePath: "two.csv" }) },
+    { seq: 4, item: { type: "assistant_message", text: "[1](file:///c:/w/ONE.md)" } },
+    { seq: 5, item: { type: "user_message", text: "[u](docs/user.md)" } },
+    { seq: 6, item: call({ type: "sub_agent", description: "調査" }, "running", "s1") },
+  ];
+  const first = collect(rows, "C:\\w");
+  assert.deepEqual(first.outputs, [{ path: "C:/w/one.md", seq: 4 }, { path: "C:/w/two.csv", seq: 3 }]);
+  assert.deepEqual(runningSubagents({ ...first }), [{ id: "s1", name: "調査" }]);
+  assert.deepEqual(runningSubagents({ ...collect([{ seq: 7, item: call({ type: "sub_agent" }, "completed", "s1") }], "C:\\w", first) }), []);
+  const many = Array.from({ length: 60 }, (_, i) => ({ seq: i, item: call({ type: "write", filePath: `f${i}.md` }) }));
+  const capped = collect(many, "C:/w").outputs;
+  assert.equal(capped.length, 50);
+  assert.equal(capped[0].path, "C:/w/f59.md");
+  // Paging: back to the start the first time, only to the known part afterwards.
+  const history = Array.from({ length: 250 }, (_, i) => ({ seqStart: i + 1, seqEnd: i + 1, item: call({ type: "write", filePath: `h${i + 1}.md` }) }));
+  let calls = 0, epoch = "e";
+  const api = { agents: { ref: () => ({ timeline: { refetch: async ({ cursor, limit }) => {
+    calls++;
+    const older = history.filter((x) => !cursor || x.seqStart < cursor.seq);
+    const entries = older.slice(-limit);
+    return { epoch, entries, hasOlder: older.length > entries.length, startCursor: { epoch, seq: entries[0].seqStart }, error: null, staleCursor: false };
+  } } }) } };
+  const full = await readActivity(api, "a", "C:/w");
+  assert.equal(calls, 3);
+  assert.deepEqual([full.lastSeq, full.truncated, full.outputs[0].path], [250, false, "C:/w/h250.md"]);
+  history.push({ seqStart: 251, seqEnd: 251, item: call({ type: "write", filePath: "new.md" }) });
+  calls = 0;
+  const next = await readActivity(api, "a", "C:/w", full);
+  assert.equal(calls, 1);
+  assert.deepEqual([next.lastSeq, next.truncated, next.outputs[0].path, next.outputs[1].path], [251, false, "C:/w/new.md", "C:/w/h250.md"]);
+  epoch = "e2";
+  history.length = 1;
+  assert.deepEqual((await readActivity(api, "a", "C:/w", next)).outputs.map((o) => o.path), ["C:/w/h1.md"]);
+  console.log("PASS activity panel outputs and running sub-agents");
+}

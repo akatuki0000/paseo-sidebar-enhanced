@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.36
+
+- New "アクティビティ" panel under the session list: the running tasks and the outputs of the open session. It folds, and Settings → 表示 can turn it off.
+- Outputs follow the rule Claude's desktop app uses rather than listing every touched file: documents the session created, and local files its answers point to (Markdown links, or a path in code marks), newest first, one row per file, at most 50. Files that were only edited, source code, and internal folders are left out. Pressing one opens it in a Paseo file tab. Only the latest 800 history rows are read, then only what is new.
+- Tasks: running child sessions, running sub-agent calls, and the shells and monitors Paseo reports, with a two-step stop where the provider allows it. Devin providers are plugins and have no way to report their shells to Paseo, so those are not listed.
+- Session rows start with the provider's icon ("[D]" marks a Devin ACP Bridge session), and sessions shown in a pane of the active workspace are highlighted.
+
 ## 0.1.0-alpha.35
 
 - Fix: the parent summary of a Devin child session failed with "Session '…' is already open in another process" whenever Paseo itself had the parent open (an idle parent, or a parent whose chat was just opened). Devin allows one process per session, and the summary read the parent with `session/load` in a second one. In that case the conversation is now read from Paseo's own history (`server/timeline-transcript.ts`, read only) and summarized as before; the parent still receives no prompt. Stopped parents keep using `session/load`.

@@ -32,6 +32,7 @@ import {
 } from "./client/operations.ts";
 import { preview as checkSelection } from "./client/policy.ts";
 import { createTabs, type Tabs } from "./client/tabs.ts";
+import { ActivityPanel } from "./client/activity-panel.tsx";
 import React, {
   useMemo,
   useState,
@@ -82,6 +83,8 @@ const schema = z.object({
   large: z.boolean().default(false),
   autoOpen: z.boolean().default(false),
   badges: z.boolean().default(false),
+  activity: z.boolean().default(true),
+  activityOpen: z.boolean().default(true),
   showStateText: z.boolean().default(true),
   syncTabOrder: z.boolean().default(false),
   byActivity: z.boolean().default(true),
@@ -588,6 +591,17 @@ function Sidebar({
     ],
   );
   const current = active.agent ? key(active.agent.hostId, active.agent.id) : "";
+  // The activity panel follows the open session. Opening one of its files focuses a file tab, so
+  // the last session stays shown until another one, or another workspace, is opened.
+  const lastSession = React.useRef("");
+  if (current) lastSession.current = current;
+  const activityItem = rows.get(lastSession.current)?.item;
+  const activityAgent =
+    activityItem &&
+    active.workspace?.hostId === activityItem.host &&
+    active.workspace.id === activityItem.workspace
+      ? activityItem
+      : undefined;
   const choiceAnchor = React.useRef<string | null>(null);
   const closed = new Set(search || filter ? [] : s.closed);
   for (let p = rows.get(current)?.parent; p; p = p.parent) closed.delete(p.key);
@@ -3609,6 +3623,38 @@ function Sidebar({
           ListEmptyComponent={<Text style={label}>該当なし / 未取得</Text>}
         />
       )}
+      {s.activity && activityAgent && (
+        <ActivityPanel
+          key={key(activityAgent.host, activityAgent.id)}
+          agent={{
+            host: activityAgent.host,
+            id: activityAgent.id,
+            title: activityAgent.title,
+            workspace: activityAgent.workspace,
+            cwd: activityAgent.cwd ?? "",
+            running: activityAgent.state === "RUN" || activityAgent.state === "INPUT",
+            reportsTasks: !isDevinProvider(activityAgent.provider),
+          }}
+          online={online.has(activityAgent.host)}
+          open={s.activityOpen}
+          onToggle={() => save({ activityOpen: !s.activityOpen })}
+          onOpenAgent={(id) => {
+            const target = rows.get(key(activityAgent.host, id));
+            if (target) open(target);
+          }}
+          client={client}
+          colors={c}
+          size={ink}
+          subsessions={items
+            .filter(
+              (a) =>
+                a.host === activityAgent.host &&
+                a.parent === activityAgent.id &&
+                (a.state === "RUN" || a.state === "INPUT" || a.state === "BG"),
+            )
+            .map((a) => ({ id: a.id, title: a.title || a.id }))}
+        />
+      )}
       <View style={line}>
         {button(
           review
@@ -3890,6 +3936,12 @@ function SettingsScreen({ theme }: PluginSurfaceProps) {
             "状態の色ドットの横に RUN / ERROR などの文字も表示します。",
             s.showStateText,
             { showStateText: !s.showStateText },
+          )}
+          {toggleRow(
+            "アクティビティ欄",
+            "開いているセッションの実行中タスクと成果物を、一覧の下に表示します。",
+            s.activity,
+            { activity: !s.activity },
           )}
           <View
             style={{

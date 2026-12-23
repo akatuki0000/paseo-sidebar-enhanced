@@ -1,0 +1,177 @@
+import type { getPaseoClient } from "@getpaseo/plugin/client";
+
+type PaseoApi = ReturnType<typeof getPaseoClient>;
+// What counts as an output follows Claude's desktop app: a file the session created (not one it
+// only edited) or pointed to in its answer, documents only, newest first, one row per file.
+export type OutputFile = { path: string; seq: number };
+export type RunningSubagent = { id: string; name: string };
+export type Activity = {
+  epoch: string;
+  lastSeq: number;
+  outputs: OutputFile[];
+  // Sub-agent calls by call id. A finished call keeps an entry with no name.
+  subagents: Record<string, string | null>;
+  // Older history exists that was not read.
+  truncated: boolean;
+};
+export const OUTPUT_LIMIT = 50;
+const PAGE = 100,
+  MAX_PAGES = 8,
+  MAX_TEXT = 50000;
+const VIEWABLE = new Set(
+  (
+    "md markdown mdx txt rst rtf html htm pdf doc docx odt xls xlsx xlsm ods csv tsv ppt pptx " +
+    "png jpg jpeg gif webp svg bmp mp4 webm mov mp3 wav zip puml drawio"
+  ).split(" "),
+);
+const slashes = (p: string) => p.replace(/\\/g, "/");
+export const fileName = (p: string) => slashes(p).split("/").pop() ?? p;
+// Windows paths compare without case; drive letters differ between providers.
+const identity = (p: string) =>
+  /^[a-z]:/i.test(p) ? slashes(p).toLowerCase() : slashes(p);
+function resolvePath(raw: string, cwd: string) {
+  const path = slashes(raw);
+  const absolute = /^([a-z]:)?\//i.test(path) ? path : slashes(cwd).replace(/\/+$/, "") + "/" + path;
+  const parts: string[] = [];
+  for (const [i, part] of absolute.split("/").entries()) {
+    if (part === "." || (part === "" && i > 0)) continue;
+    if (part === ".." && parts.length > 1) parts.pop();
+    else parts.push(part);
+  }
+  return parts.join("/");
+}
+export function isOutputPath(path: string) {
+  const name = fileName(path).toLowerCase();
+  const dot = name.lastIndexOf(".");
+  if (dot < 1 || !VIEWABLE.has(name.slice(dot + 1)) || path.length > 4096)
+    return false;
+  if (name === "memory.md" || name === "claude.md") return false;
+  // Internal files: dependencies, Git, the agents' own state, temporary folders.
+  return !/\/(node_modules|\.git|\.claude|\.codeium|\.paseo|appdata\/local\/temp)\/|^\/tmp\//i.test(
+    slashes(path),
+  );
+}
+// Files an answer points to: Markdown links to local files, and `folder/name.ext` in code marks.
+// A bare file name is prose more often than a pointer, so it is left out.
+export function mentionedPaths(text: string) {
+  if (text.length > MAX_TEXT) return [];
+  const prose = text.replace(/^ {0,3}(```|~~~)[\s\S]*?(^ {0,3}\1|$(?![\s\S]))/gm, "");
+  const found: string[] = [];
+  const pattern =
+    /\]\(\s*(?:<([^>\n]+)>|([^()\s]+(?:\([^()\s]*\)[^()\s]*)*))[^)\n]*\)|`([^`\n]+)`/g;
+  for (const m of prose.matchAll(pattern)) {
+    let path = m[1] ?? m[2] ?? m[3];
+    if (m[3] !== undefined) {
+      if (!/[\\/]/.test(path) || /[*?"<>|{}$]/.test(path)) continue;
+      // A command or a sentence, not a path.
+      if (/\s/.test(path) && !/^([a-z]:)?[\\/]/i.test(path)) continue;
+    } else {
+      path = path.replace(/^file:\/\/(?:localhost)?/i, "").replace(/^\/(?=[a-z]:)/i, "");
+      try {
+        path = decodeURIComponent(path);
+      } catch {
+        // Not an encoded link; use it as written.
+      }
+    }
+    if (/^[a-z][a-z0-9+.-]+:/i.test(path)) continue;
+    found.push(path.replace(/#[^/\\]*$/, "").replace(/:\d+(?:[-:]\d+)?$/, ""));
+  }
+  return found;
+}
+type TimelineItem = Awaited<
+  ReturnType<ReturnType<PaseoApi["agents"]["ref"]>["timeline"]["refetch"]>
+>["entries"][number]["item"];
+// The path of a file this call created. Devin reports a new file as an edit without old text.
+export function createdPath(item: TimelineItem) {
+  if (item.type !== "tool_call" || item.status !== "completed") return null;
+  const d = item.detail;
+  if (d.type === "write") return d.filePath;
+  if (d.type === "edit" && !d.oldString && !d.unifiedDiff && d.newString)
+    return d.filePath;
+  return null;
+}
+export function collect(
+  entries: readonly { item: TimelineItem; seq: number }[],
+  cwd: string,
+  previous?: Pick<Activity, "outputs" | "subagents">,
+): Pick<Activity, "outputs" | "subagents"> {
+  const files = new Map(
+    (previous?.outputs ?? []).map((o) => [identity(o.path), o]),
+  );
+  const subagents = { ...previous?.subagents };
+  for (const { item, seq } of [...entries].sort((a, b) => a.seq - b.seq)) {
+    const created = createdPath(item);
+    const paths =
+      created !== null
+        ? [created]
+        : item.type === "assistant_message"
+          ? mentionedPaths(item.text)
+          : [];
+    for (const raw of paths) {
+      const path = resolvePath(raw, cwd);
+      if (!isOutputPath(path)) continue;
+      const id = identity(path);
+      const old = files.get(id);
+      if (!old || old.seq < seq) files.set(id, { path: old?.path ?? path, seq });
+    }
+    if (item.type === "tool_call" && item.detail.type === "sub_agent")
+      subagents[item.callId] =
+        item.status === "running"
+          ? item.detail.description || item.detail.subAgentType || item.name
+          : null;
+  }
+  return {
+    outputs: [...files.values()]
+      .sort((a, b) => b.seq - a.seq)
+      .slice(0, OUTPUT_LIMIT),
+    subagents,
+  };
+}
+// Reads the newest history, back to what `previous` already covers.
+export async function readActivity(
+  api: PaseoApi,
+  id: string,
+  cwd: string,
+  previous?: Activity,
+): Promise<Activity> {
+  const timeline = api.agents.ref(id).timeline;
+  const entries: { item: TimelineItem; seq: number }[] = [];
+  let cursor: { epoch: string; seq: number } | undefined;
+  let epoch: string | undefined;
+  let known = previous;
+  let lastSeq = 0;
+  let hasOlder = false;
+  let reached = false;
+  for (let n = 0; n < MAX_PAGES; n++) {
+    const page = await timeline.refetch({
+      direction: cursor ? "before" : "tail",
+      cursor,
+      limit: PAGE,
+    });
+    if (page.error) throw Error(page.error);
+    if (page.staleCursor || (epoch !== undefined && epoch !== page.epoch))
+      throw Error("履歴の取得中に変更がありました");
+    epoch = page.epoch;
+    if (known && known.epoch !== epoch) known = undefined;
+    for (const e of page.entries) {
+      entries.push({ item: e.item, seq: e.seqStart });
+      lastSeq = Math.max(lastSeq, e.seqEnd);
+    }
+    hasOlder = page.hasOlder;
+    const start = page.startCursor;
+    // The last known row may have been read while it was still being written: read it again.
+    reached = !!known && !!start && start.seq <= known.lastSeq;
+    if (!hasOlder || reached || !start || start.seq === cursor?.seq) break;
+    cursor = start;
+  }
+  return {
+    epoch: epoch ?? "",
+    lastSeq,
+    ...collect(entries, cwd, known),
+    truncated: reached ? known!.truncated : hasOlder || !!known?.truncated,
+  };
+}
+export const runningSubagents = (a: Activity | undefined): RunningSubagent[] =>
+  Object.entries(a?.subagents ?? {}).flatMap(([id, name]) =>
+    name ? [{ id, name }] : [],
+  );

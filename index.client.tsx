@@ -112,7 +112,12 @@ const activityPrefs = defineSettings({
   schema: z.object({
     tasksOpen: z.boolean().default(true),
     outputsOpen: z.boolean().default(true),
-    tasksShare: z.number().min(0).max(1).nullable().default(null),
+    changesOpen: z.boolean().default(false),
+    rulesOpen: z.boolean().default(false),
+    skillsOpen: z.boolean().default(false),
+    mcpOpen: z.boolean().default(false),
+    // Share of the open sections' room each one takes, once the user resized it.
+    shares: z.record(z.string(), z.number().min(0).max(1)).default({}),
   }),
 });
 const visibility = defineSettings({
@@ -4097,7 +4102,15 @@ function ActivityTab({
   const stored: ActivityView =
     doc.status === "ready"
       ? doc.values
-      : { tasksOpen: true, outputsOpen: true, tasksShare: null };
+      : {
+          tasksOpen: true,
+          outputsOpen: true,
+          changesOpen: false,
+          rulesOpen: false,
+          skillsOpen: false,
+          mcpOpen: false,
+          shares: {},
+        };
   // Changes show at once and are saved as soon as no other save is running.
   const [local, setLocal] = useState<Partial<ActivityView>>({});
   const view = { ...stored, ...local };
@@ -4114,7 +4127,7 @@ function ActivityTab({
     return (
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16 }}>
         <Text style={{ color: c.foregroundMuted, fontSize: size.base, textAlign: "center" }}>
-          セッションを開くと、実行中のタスクと成果物を表示します
+          セッションを開くと、変更・実行中のタスク・成果物などを表示します
         </Text>
       </View>
     );

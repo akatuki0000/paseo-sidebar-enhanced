@@ -1,4 +1,11 @@
 import type { getPaseoClient } from "@getpaseo/plugin/client";
+import {
+  countDiff,
+  countUnified,
+  fileChanges,
+  lineCount,
+  type FileCall,
+} from "./activity-changes.ts";
 
 type PaseoApi = ReturnType<typeof getPaseoClient>;
 // What counts as an output follows Claude's desktop app: a file the session created (not one it
@@ -11,6 +18,10 @@ export type Activity = {
   outputs: OutputFile[];
   // Sub-agent calls by call id. A finished call keeps an entry with no name.
   subagents: Record<string, string | null>;
+  // File writes and edits, and uses of skills and MCP servers, by call id: a call that is read
+  // twice counts once.
+  files: Record<string, FileCall>;
+  used: Record<string, { kind: "skill" | "mcp"; name: string }>;
   // Older history exists that was not read.
   truncated: boolean;
 };
@@ -90,16 +101,61 @@ export function createdPath(item: TimelineItem) {
     return d.filePath;
   return null;
 }
+// What a finished call wrote or edited. Dependencies, Git's files and temporary files are left out.
+export function fileCall(item: TimelineItem, seq: number, cwd: string): FileCall | null {
+  if (item.type !== "tool_call" || item.status !== "completed") return null;
+  const d = item.detail;
+  if (d.type !== "write" && d.type !== "edit") return null;
+  const path = resolvePath(d.filePath, cwd);
+  if (/\/(node_modules|\.git|appdata\/local\/temp)\/|^\/tmp\//i.test(path)) return null;
+  const whole = createdPath(item) !== null;
+  const text = d.type === "write" ? d.content : d.newString;
+  const lines = whole
+    ? text === undefined
+      ? null
+      : { added: lineCount(text), removed: 0 }
+    : d.type === "edit" && d.unifiedDiff
+      ? countUnified(d.unifiedDiff)
+      : d.type === "edit" && d.oldString !== undefined && d.newString !== undefined
+        ? countDiff(d.oldString, d.newString)
+        : null;
+  return { seq, path, whole, lines };
+}
+// The skill or MCP server a call used, from the names Devin gives its calls.
+export function usedBy(item: TimelineItem) {
+  if (item.type !== "tool_call") return null;
+  const skill = /^Invoked skill (\S+)$/.exec(item.name);
+  if (skill) return { kind: "skill" as const, name: skill[1].replace(/^.*:/, "") };
+  const mcp = /^Called \S+ from (\S.*)$/.exec(item.name);
+  return mcp ? { kind: "mcp" as const, name: mcp[1] } : null;
+}
+export const changesOf = (a: Activity | undefined) =>
+  fileChanges(Object.values(a?.files ?? {}), identity);
+export function usesOf(a: Activity | undefined, kind: "skill" | "mcp") {
+  const counts = new Map<string, number>();
+  for (const u of Object.values(a?.used ?? {}))
+    if (u.kind === kind) counts.set(u.name, (counts.get(u.name) ?? 0) + 1);
+  return counts;
+}
+type Collected = Pick<Activity, "outputs" | "subagents" | "files" | "used">;
 export function collect(
   entries: readonly { item: TimelineItem; seq: number }[],
   cwd: string,
-  previous?: Pick<Activity, "outputs" | "subagents">,
-): Pick<Activity, "outputs" | "subagents"> {
+  previous?: Collected,
+): Collected {
   const files = new Map(
     (previous?.outputs ?? []).map((o) => [identity(o.path), o]),
   );
   const subagents = { ...previous?.subagents };
+  const calls = { ...previous?.files };
+  const used = { ...previous?.used };
   for (const { item, seq } of [...entries].sort((a, b) => a.seq - b.seq)) {
+    if (item.type === "tool_call") {
+      const call = fileCall(item, seq, cwd);
+      if (call) calls[item.callId] = call;
+      const use = usedBy(item);
+      if (use) used[item.callId] = use;
+    }
     const created = createdPath(item);
     const paths =
       created !== null
@@ -125,6 +181,8 @@ export function collect(
       .sort((a, b) => b.seq - a.seq)
       .slice(0, OUTPUT_LIMIT),
     subagents,
+    files: calls,
+    used,
   };
 }
 // Reads the newest history, back to what `previous` already covers.

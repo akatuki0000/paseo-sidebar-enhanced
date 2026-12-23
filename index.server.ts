@@ -29,11 +29,24 @@ import {
 import { validateLeaf } from "./server/lifecycle.ts";
 import {
   devinAnnotations,
+  devinContext,
+  devinShells,
   isDevinProvider,
   summarizeParent,
 } from "./shared/devin.ts";
 import { readDevinAnnotations } from "./server/devin-state.ts";
 import { readDevinUsage } from "./server/devin-usage.ts";
+import { createContextReader } from "./server/devin-context.ts";
+import {
+  createShellReader,
+  devinLogDirs,
+  findLog,
+  isAlive,
+  isLogOwner,
+  readLog,
+  windowsFamily,
+  type DevinLog,
+} from "./server/devin-shells.ts";
 import { z } from "zod";
 import {
   devinCommand,
@@ -64,6 +77,60 @@ export default function contribute(server: PluginServerContext) {
     if (state.status !== "ready" || state.values.ids.includes(id))
       throw Error("ホストで保護済み、または保護設定を取得できません");
   }
+  const processes = {
+    // Only Windows is supported: elsewhere no log is looked for.
+    dirs: process.platform === "win32" ? devinLogDirs() : [],
+    alive: isAlive,
+    family: windowsFamily(execCommand),
+    now: Date.now,
+  };
+  const readShells = createShellReader(processes);
+  // Checking whose process a log is takes seconds: the answer holds for a while.
+  const owned = new Map<string, { log: DevinLog; until: number }>();
+  const readContext = createContextReader({
+    async run(args, cwd) {
+      const [command, ...rest] = await devinCommand(process.env.PASEO_HOME);
+      const { stdout } = await execCommand(
+        command,
+        // Without it Devin may start a background daemon just to answer.
+        [...rest, ...args, "--process-model", "in-process"],
+        { cwd, timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
+      );
+      return String(stdout);
+    },
+    async log(session) {
+      const known = owned.get(session);
+      if (known && Date.now() < known.until && isAlive(known.log.pid))
+        return known.log;
+      owned.delete(session);
+      const log = await findLog(processes, session);
+      if (!log || !isLogOwner(log, await processes.family(log.pid))) return null;
+      owned.set(session, { log, until: Date.now() + 300000 });
+      return log;
+    },
+    text: readLog,
+    now: Date.now,
+  });
+  server.handle(devinContext, async ({ agent }, { paseo }) => {
+    const a = (await paseo.agents.ref(agent).refresh())?.agent;
+    const session = a && devinSessionIdOf(a);
+    if (!a?.cwd || !session)
+      throw Error("Devin のセッションを特定できません");
+    return readContext(session, a.cwd);
+  });
+  // Paseo agent → Devin session. It does not change while the agent exists.
+  const devinSessions = new Map<string, string>();
+  server.handle(devinShells, async ({ agent }, { paseo }) => {
+    if (process.platform !== "win32") return { available: false, shells: [] };
+    let session = devinSessions.get(agent);
+    if (!session) {
+      const a = (await paseo.agents.ref(agent).refresh())?.agent;
+      session = (a && devinSessionIdOf(a)) || undefined;
+      if (!session) return { available: false, shells: [] };
+      devinSessions.set(agent, session);
+    }
+    return { available: true, shells: await readShells(session) };
+  });
   const subscribers = new Set<
     (event: {
       host: string;

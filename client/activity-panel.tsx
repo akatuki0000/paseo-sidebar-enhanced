@@ -1,15 +1,23 @@
 import React, { useEffect, useRef, useState } from "react";
 import { PanResponder, Pressable, ScrollView, Text, View } from "react-native";
-import { getPaseoClient, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import {
+  getPaseoClient,
+  useRpc,
+  type PluginSurfaceProps,
+} from "@getpaseo/plugin/client";
 import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
+import type { RpcOutput } from "@getpaseo/plugin";
+import { devinContext, devinShells } from "../shared/devin.ts";
 import { fileIcon } from "./file-icons.ts";
 import {
+  changesOf,
   fileName,
   readActivity,
   runningSubagents,
+  usesOf,
   type Activity,
 } from "./activity.ts";
-import { DIVIDER, sectionHeights, tasksShare } from "./activity-layout.ts";
+import { DIVIDER, resize, sectionHeights } from "./activity-layout.ts";
 
 type WorkItem = Awaited<
   ReturnType<
@@ -30,13 +38,13 @@ const message = (e: unknown, fallback: string) =>
   e instanceof Error && e.message ? e.message : fallback;
 
 // Paseo rejects the list for a session whose provider does not report its shells.
-const workError = (e: unknown, reportsTasks: boolean) =>
-  !/inventory is unavailable/i.test(message(e, ""))
-    ? message(e, "タスクを取得できません")
-    : reportsTasks
-      ? "シェル・監視の状況は、このセッションからは取得できません"
-      : unreported;
-const unreported = "Devin のシェルは Paseo に通知されないため対象外";
+const workError = (e: unknown) =>
+  /inventory is unavailable/i.test(message(e, ""))
+    ? "シェル・監視の状況は、このセッションからは取得できません"
+    : message(e, "タスクを取得できません");
+const unreported = "Devin のシェルの状況を取得できません";
+const POLL = 4000;
+type Shell = { id: string; command: string; startedAt: string };
 
 export type ActivityAgent = {
   host: string;
@@ -45,14 +53,26 @@ export type ActivityAgent = {
   provider: string;
   cwd: string;
   running: boolean;
-  // Plugin providers cannot tell Paseo about the shells they leave running.
+  // False for Devin: a plugin provider cannot tell Paseo about its shells, so they are read from
+  // the host instead.
   reportsTasks: boolean;
 };
-export type ActivityView = {
-  tasksOpen: boolean;
-  outputsOpen: boolean;
-  // Share of the panel the tasks take while both sections are open. Null: as tall as their rows.
-  tasksShare: number | null;
+type SectionId = "changes" | "tasks" | "outputs" | "rules" | "skills" | "mcp";
+export type ActivityView = Record<`${SectionId}Open`, boolean> & {
+  // Heights the user gave to sections, as shares of the open sections' room.
+  shares: Record<string, number>;
+};
+type Context = RpcOutput<typeof devinContext>;
+type McpState = Context["mcp"][number]["state"];
+// Kept like the history, so the sections do not empty when the session is shown again.
+const contexts = new Map<string, Context>();
+const mcpWords: Record<McpState, string> = {
+  connected: "接続済み",
+  connecting: "接続中",
+  failed: "接続失敗",
+  disabled: "無効",
+  unused: "未接続",
+  configured: "有効",
 };
 type Colors = PluginSurfaceProps["theme"]["colors"];
 // Measures of Paseo's own Files tab, so the two tabs look alike.
@@ -62,12 +82,72 @@ const ICON = 16,
   ROW_PAD = 6;
 const HEADER_PAD = 8;
 
+// The line between two open sections; dragging it moves height from one to the other.
+function Divider({
+  colors: c,
+  onStart,
+  onMove,
+  onEnd,
+  onCancel,
+}: {
+  colors: Colors;
+  onStart: () => void;
+  onMove: (dy: number) => void;
+  onEnd: () => void;
+  onCancel: () => void;
+}) {
+  const calls = useRef({ onStart, onMove, onEnd, onCancel });
+  calls.current = { onStart, onMove, onEnd, onCancel };
+  const [active, setActive] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const pan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: () => {
+        setActive(true);
+        calls.current.onStart();
+      },
+      onPanResponderMove: (_, g) => calls.current.onMove(g.dy),
+      onPanResponderRelease: () => {
+        setActive(false);
+        calls.current.onEnd();
+      },
+      onPanResponderTerminate: () => {
+        setActive(false);
+        calls.current.onCancel();
+      },
+    }),
+  ).current;
+  const strong = hovered || active;
+  return (
+    <View
+      {...pan.panHandlers}
+      accessibilityLabel="表示領域の境界。ドラッグで高さを調整"
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      style={[
+        { height: DIVIDER, justifyContent: "center", flexShrink: 0 },
+        // Web only; other platforms ignore it.
+        { cursor: "row-resize", userSelect: "none", touchAction: "none" } as object,
+      ]}
+    >
+      <View
+        style={{ height: strong ? 2 : 1, backgroundColor: strong ? c.accent : c.border }}
+      />
+    </View>
+  );
+}
+
 function Row({
   colors: c,
   icon,
   label,
   accessibilityLabel,
   detail,
+  detailColor,
+  right,
   size,
   onPress,
   children,
@@ -77,6 +157,8 @@ function Row({
   label: string;
   accessibilityLabel?: string;
   detail?: string;
+  detailColor?: string;
+  right?: React.ReactNode;
   size: { base: number; sm: number };
   onPress?: () => void;
   children?: React.ReactNode;
@@ -124,18 +206,23 @@ function Row({
         {!!detail && (
           <Text
             numberOfLines={1}
-            style={{ flexShrink: 0, color: c.foregroundMuted, fontSize: size.sm }}
+            style={{
+              flexShrink: 0,
+              color: detailColor ?? c.foregroundMuted,
+              fontSize: size.sm,
+            }}
           >
             {detail}
           </Text>
         )}
+        {right}
       </Pressable>
       {children}
     </View>
   );
 }
 
-// Background tasks and outputs of the open session, as a tab of the right side panel.
+// Changes, background tasks, outputs, rules, skills and MCP servers of the open session, as a tab of the right side panel.
 export function ActivityPanel({
   agent,
   subsessions,
@@ -233,7 +320,7 @@ export function ActivityPanel({
           },
           {
             onError: (e) =>
-              live && setWorkProblem(workError(e, agent.reportsTasks)),
+              live && setWorkProblem(workError(e)),
           },
         ),
       );
@@ -246,12 +333,90 @@ export function ActivityPanel({
       clearTimeout(timer);
       for (const release of releases) void release();
     };
-  }, [host, id, cwd, online, cacheKey, agent.reportsTasks]);
+  }, [host, id, cwd, online, cacheKey]);
+
+  // Devin's shells come from the host's processes, so they leave the list when they end. Read
+  // while the session works or a shell is left, and once more after each turn.
+  const readShells = useRpc(devinShells);
+  const readShellsRef = useRef(readShells);
+  readShellsRef.current = readShells;
+  const [shells, setShells] = useState<Shell[]>([]);
+  const [shellsKnown, setShellsKnown] = useState(true);
+  const devin = !agent.reportsTasks;
+  const watching = agent.running || shells.length > 0;
+  useEffect(() => {
+    if (!devin || !online) {
+      setShells([]);
+      return;
+    }
+    let live = true,
+      timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const r = await readShellsRef.current({ agent: id });
+        if (!live) return;
+        setShells(r.shells);
+        setShellsKnown(r.available);
+      } catch {
+        if (!live) return;
+        // Unknown is not shown as running.
+        setShells([]);
+        setShellsKnown(false);
+      }
+      if (watching) timer = setTimeout(() => void poll(), POLL);
+    };
+    void poll();
+    // A shell started just before the turn ended is only listed after a moment.
+    if (!watching) timer = setTimeout(() => void poll(), POLL);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [devin, online, id, watching]);
+
+  // Rules, skills and MCP servers. Read when the session is shown, when one of the sections is
+  // opened, and after each turn while one is open.
+  const readContext = useRpc(devinContext);
+  const readContextRef = useRef(readContext);
+  readContextRef.current = readContext;
+  const [context, setContext] = useState(() => contexts.get(cacheKey));
+  const [contextProblem, setContextProblem] = useState("");
+  const contextShown = view.rulesOpen || view.skillsOpen || view.mcpOpen;
+  const contextRound = contextShown ? (agent.running ? "running" : "idle") : "";
+  useEffect(() => {
+    if (!devin || !online || (!contextRound && contexts.has(cacheKey))) return;
+    let live = true;
+    readContextRef.current({ agent: id }).then(
+      (next) => {
+        contexts.delete(cacheKey);
+        contexts.set(cacheKey, next);
+        if (contexts.size > 30) contexts.delete(contexts.keys().next().value!);
+        if (!live) return;
+        setContext(next);
+        setContextProblem("");
+      },
+      (e: unknown) =>
+        live && setContextProblem(message(e, "Devin の設定を取得できません")),
+    );
+    return () => {
+      live = false;
+    };
+  }, [devin, online, id, cacheKey, contextRound]);
+  const [openSkill, setOpenSkill] = useState("");
 
   // A sub-agent call left open by a stopped turn is not running any more.
   const helpers = agent.running ? runningSubagents(activity) : [];
   const outputs = activity?.outputs ?? [];
-  const tasks = work.length + subsessions.length + helpers.length;
+  const tasks =
+    work.length + shells.length + subsessions.length + helpers.length;
+  const since = (start: string) => {
+    const time = new Date(start);
+    return Number.isNaN(time.getTime())
+      ? ""
+      : " " +
+          time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) +
+          "〜";
+  };
 
   async function stop(item: WorkItem) {
     if (confirming !== item.id) {
@@ -278,79 +443,7 @@ export function ActivityPanel({
     }
   }
 
-  // Heights of the two sections. While the divider moves, the size lives here; it is saved once
-  // the divider is released.
-  const [area, setArea] = useState(0);
-  const [headerHeight, setHeaderHeight] = useState(0);
-  const [rowsHeight, setRowsHeight] = useState(0);
-  const [dragged, setDragged] = useState<number | null>(null);
-  const heights = sectionHeights({
-    area,
-    header: headerHeight,
-    rows: rowsHeight,
-    share: dragged ?? view.tasksShare,
-  });
-  const drag = useRef({ area, tasks: 0, start: 0, share: 0, onView });
-  drag.current = { ...drag.current, area, tasks: heights.tasks, onView };
-  const divider = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: () => {
-        drag.current.start = drag.current.tasks;
-        drag.current.share = 0;
-      },
-      onPanResponderMove: (_, g) => {
-        const share = tasksShare(drag.current.start + g.dy, drag.current.area);
-        drag.current.share = share;
-        setDragged(share);
-      },
-      onPanResponderRelease: () => {
-        if (drag.current.share)
-          drag.current.onView({ tasksShare: drag.current.share });
-        setDragged(null);
-      },
-      onPanResponderTerminate: () => setDragged(null),
-    }),
-  ).current;
-  const [dividerHover, setDividerHover] = useState(false);
-
   const muted = { color: c.foregroundMuted, fontSize: size.sm };
-  const header = (
-    title: string,
-    count: number,
-    open: boolean,
-    toggle: () => void,
-  ) => (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={title + "の展開切替"}
-      accessibilityState={{ expanded: open }}
-      onPress={toggle}
-      onLayout={(e) => setHeaderHeight(e.nativeEvent.layout.height)}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: GAP,
-        paddingVertical: HEADER_PAD,
-        paddingHorizontal: EDGE,
-        flexShrink: 0,
-      }}
-    >
-      <View
-        style={{
-          width: ICON,
-          height: ICON,
-          transform: [{ rotate: open ? "90deg" : "0deg" }],
-        }}
-      >
-        <Icon name="ChevronRight" size={ICON} color={c.foregroundMuted} />
-      </View>
-      <Text style={{ color: c.foreground, fontSize: size.base }}>{title}</Text>
-      <Text style={{ ...muted, flex: 1 }}>{count}</Text>
-    </Pressable>
-  );
   const words = (text: string, danger = false) => (
     <Text
       style={{
@@ -374,7 +467,337 @@ export function ActivityPanel({
     names.set(name, (names.get(name) ?? 0) + 1);
   }
   const folder = (path: string) => path.split("/").slice(-2, -1)[0] ?? "";
-  const both = view.tasksOpen && view.outputsOpen;
+  const changes = changesOf(activity);
+  const total = changes.reduce(
+    (sum, f) => ({ added: sum.added + f.added, removed: sum.removed + f.removed }),
+    { added: 0, removed: 0 },
+  );
+  const counts = (n: { added: number; removed: number }) => (
+    <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: size.sm }}>
+      <Text style={{ color: c.statusSuccess }}>{"+" + n.added}</Text>
+      <Text style={{ color: c.statusDanger }}>{" −" + n.removed}</Text>
+    </Text>
+  );
+  const usedSkills = usesOf(activity, "skill");
+  const usedServers = usesOf(activity, "mcp");
+  // What the session used comes first.
+  const usedFirst = <T extends { name: string }>(items: T[], used: Map<string, number>) =>
+    [...items].sort((a, b) => Number(used.has(b.name)) - Number(used.has(a.name)));
+  const uses = (n: number | undefined) => (n ? `使用 ${n}回` : "");
+  const mcp = context?.mcp ?? [];
+  const failed = mcp.filter((s) => s.state === "failed").length;
+  // Failed connections come before everything else.
+  const servers = usedFirst(mcp, usedServers).sort(
+    (a, b) => Number(b.state === "failed") - Number(a.state === "failed"),
+  );
+  const contextState = contextProblem
+    ? words(contextProblem)
+    : context
+      ? null
+      : words(online ? "読み込み中…" : "なし");
+
+  type Section = {
+    id: SectionId;
+    title: string;
+    summary: React.ReactNode;
+    rows: () => React.ReactNode;
+  };
+  const sections: Section[] = [
+    {
+      id: "changes",
+      title: "変更",
+      summary: changes.length ? counts(total) : 0,
+      rows: () => (
+        <>
+          {changes.map((f) => {
+            const name = fileName(f.path);
+            return (
+              <Row
+                key={f.path}
+                colors={c}
+                size={size}
+                icon={<Icon icon={fileIcon(name)} size={ICON} />}
+                label={name}
+                detail={f.created ? "作成" : undefined}
+                right={
+                  f.partial && !f.added && !f.removed ? (
+                    <Text style={muted}>行数不明</Text>
+                  ) : (
+                    counts(f)
+                  )
+                }
+                accessibilityLabel={"変更したファイルを開く " + f.path}
+                onPress={() => openFile(f.path)}
+              />
+            );
+          })}
+          {problem
+            ? words(problem)
+            : !changes.length
+              ? words(activity || !online ? "なし" : "読み込み中…")
+              : null}
+          {changes.some((f) => f.partial)
+            ? words("一部の編集は、履歴に行数の情報がないため含めていません")
+            : null}
+          {activity?.truncated ? words("直近の履歴のみを対象にしています") : null}
+        </>
+      ),
+    },
+    {
+      id: "tasks",
+      title: "実行中のタスク",
+      summary: tasks,
+      rows: () => (
+        <>
+          {subsessions.map((a) => (
+            <Row
+              key={"session-" + a.id}
+              colors={c}
+              size={size}
+              icon={taskIcon("Bot")}
+              label={a.title}
+              detail="子セッション"
+              accessibilityLabel={"子セッションを開く " + a.title}
+              onPress={() => onOpenAgent(a.id)}
+            />
+          ))}
+          {helpers.map((a) => (
+            <Row
+              key={"helper-" + a.id}
+              colors={c}
+              size={size}
+              icon={taskIcon("Workflow")}
+              label={a.name}
+              detail="サブエージェント"
+            />
+          ))}
+          {work.map((item) => {
+            const name = item.description || item.command || item.id;
+            return (
+              <Row
+                key={"work-" + item.id}
+                colors={c}
+                size={size}
+                icon={taskIcon(
+                  item.kind === "monitor" ? "Activity" : "SquareTerminal",
+                )}
+                label={name}
+                detail={(kinds[item.kind] ?? "その他") + since(item.startedAt)}
+              >
+                {item.canStop && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      (confirming === item.id ? "停止を確定 " : "停止 ") +
+                      name
+                    }
+                    disabled={!!stopping}
+                    onPress={() => void stop(item)}
+                    style={{ paddingRight: GAP, paddingVertical: ROW_PAD }}
+                  >
+                    <Text style={{ ...muted, color: c.statusDanger }}>
+                      {stopping === item.id
+                        ? "停止中"
+                        : confirming === item.id
+                          ? "停止を確定"
+                          : "停止"}
+                    </Text>
+                  </Pressable>
+                )}
+              </Row>
+            );
+          })}
+          {shells.map((item) => (
+            <Row
+              key={"shell-" + item.id}
+              colors={c}
+              size={size}
+              icon={taskIcon("SquareTerminal")}
+              label={item.command || "コマンド"}
+              detail={"シェル" + since(item.startedAt)}
+            />
+          ))}
+          {!tasks && words("なし")}
+          {devin
+            ? !shellsKnown && words(unreported)
+            : workProblem
+              ? words(workProblem)
+              : null}
+        </>
+      ),
+    },
+    {
+      id: "outputs",
+      title: "成果物",
+      summary: outputs.length,
+      rows: () => (
+        <>
+          {outputs.map((o) => {
+            const name = fileName(o.path);
+            return (
+              <Row
+                key={o.path}
+                colors={c}
+                size={size}
+                icon={<Icon icon={fileIcon(name)} size={ICON} />}
+                label={name}
+                detail={
+                  names.get(name.toLowerCase())! > 1 ? folder(o.path) : undefined
+                }
+                accessibilityLabel={"成果物を開く " + o.path}
+                onPress={() => openFile(o.path)}
+              />
+            );
+          })}
+          {problem
+            ? words(problem)
+            : !outputs.length &&
+              words(activity || !online ? "なし" : "読み込み中…")}
+          {activity?.truncated && words("直近の履歴のみを対象にしています")}
+        </>
+      ),
+    },
+  ];
+  if (devin)
+    sections.push(
+      {
+        id: "rules",
+        title: "ルール",
+        summary: context?.rules.length ?? "",
+        rows: () => (
+          <>
+            {context?.rules.map((r) => (
+              <Row
+                key={r.path + r.name}
+                colors={c}
+                size={size}
+                icon={<Icon icon={fileIcon(fileName(r.path))} size={ICON} />}
+                label={fileName(r.path) || r.name}
+                detail={[r.source, r.when === "always-on" ? "常時" : r.when]
+                  .filter(Boolean)
+                  .join(" · ")}
+                accessibilityLabel={"ルールを開く " + r.path}
+                onPress={() => openFile(r.path)}
+              />
+            ))}
+            {contextState}
+            {context && !context.rules.length ? words("なし") : null}
+          </>
+        ),
+      },
+      {
+        id: "skills",
+        title: "スキル",
+        summary: context?.skills.length ?? "",
+        rows: () => (
+          <>
+            {usedFirst(context?.skills ?? [], usedSkills).map((s) => (
+              <React.Fragment key={s.name}>
+                <Row
+                  colors={c}
+                  size={size}
+                  icon={
+                    <Icon
+                      name="Sparkles"
+                      size={ICON}
+                      color={usedSkills.has(s.name) ? c.accent : c.foregroundMuted}
+                    />
+                  }
+                  label={s.name}
+                  detail={uses(usedSkills.get(s.name))}
+                  accessibilityLabel={"スキルの説明を切替 " + s.name}
+                  onPress={() => setOpenSkill(openSkill === s.name ? "" : s.name)}
+                />
+                {openSkill === s.name
+                  ? words(
+                      s.description +
+                        (s.sources.length ? `（${s.sources.join("、")}）` : ""),
+                    )
+                  : null}
+              </React.Fragment>
+            ))}
+            {contextState}
+            {context && !context.skills.length ? words("なし") : null}
+          </>
+        ),
+      },
+      {
+        id: "mcp",
+        title: "MCP",
+        summary: !context ? (
+          ""
+        ) : context.open ? (
+          <Text style={failed ? { color: c.statusDanger } : undefined}>
+            {`接続 ${mcp.filter((s) => s.state === "connected").length}/${mcp.length}`}
+          </Text>
+        ) : (
+          mcp.length
+        ),
+        rows: () => (
+          <>
+            {servers.map((s) => (
+              <Row
+                key={s.name}
+                colors={c}
+                size={size}
+                icon={
+                  <Icon
+                    name="Plug"
+                    size={ICON}
+                    color={
+                      s.state === "failed"
+                        ? c.statusDanger
+                        : s.state === "connected"
+                          ? c.statusSuccess
+                          : c.foregroundMuted
+                    }
+                  />
+                }
+                label={s.name}
+                detail={[uses(usedServers.get(s.name)), mcpWords[s.state]]
+                  .filter(Boolean)
+                  .join(" · ")}
+                detailColor={s.state === "failed" ? c.statusDanger : undefined}
+              />
+            ))}
+            {contextState}
+            {context && !mcp.length ? words("なし") : null}
+            {context && !context.open
+              ? words(
+                  context.open === null
+                    ? "接続状態を確認できないため、設定だけを表示しています"
+                    : "Devin が起動していないため、設定だけを表示しています",
+                )
+              : null}
+          </>
+        ),
+      },
+    );
+
+  // Heights. While a divider moves they live here; they are saved once it is released.
+  const [panelHeight, setPanelHeight] = useState(0);
+  const [headerHeight, setHeaderHeight] = useState(0);
+  const [rowHeights, setRowHeights] = useState<Record<string, number>>({});
+  const [dragged, setDragged] = useState<Record<string, number> | null>(null);
+  const shares = dragged ?? view.shares;
+  const open = sections.filter((s) => view[`${s.id}Open`]);
+  const area =
+    panelHeight -
+    headerHeight * (sections.length - open.length) -
+    // A divider below each open section but the last, a line below every other one.
+    Math.max(0, open.length - 1) * DIVIDER -
+    (sections.length - 1 - Math.max(0, open.length - 1));
+  const heights = sectionHeights(
+    open.map((s) => ({
+      id: s.id,
+      natural: headerHeight + (rowHeights[s.id] ?? 0),
+      share: shares[s.id],
+    })),
+    area,
+    "outputs",
+  );
+  const start = useRef(heights);
+  const moved = useRef<Record<string, number> | null>(null);
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
       <View
@@ -400,160 +823,89 @@ export function ActivityPanel({
       {!online && words("ホストに接続していません")}
       {note ? words(note, true) : null}
       <View
-        style={{ flex: 1, minHeight: 0 }}
-        onLayout={(e) => setArea(e.nativeEvent.layout.height)}
+        style={{ flex: 1, minHeight: 0, overflow: "hidden" }}
+        onLayout={(e) => setPanelHeight(e.nativeEvent.layout.height)}
       >
-        <View
-          style={
-            !view.tasksOpen
-              ? { flexShrink: 0 }
-              : both
-                ? { height: heights.tasks, flexShrink: 0 }
-                : { flex: 1, minHeight: 0 }
-          }
-        >
-          {header("実行中のタスク", tasks, view.tasksOpen, () =>
-            onView({ tasksOpen: !view.tasksOpen }),
-          )}
-          {view.tasksOpen && (
-            <ScrollView
-              style={{ flex: 1, minHeight: 0 }}
-              onContentSizeChange={(_, height) => setRowsHeight(height)}
-            >
-              {subsessions.map((a) => (
-                <Row
-                  key={"session-" + a.id}
-                  colors={c}
-                  size={size}
-                  icon={taskIcon("Bot")}
-                  label={a.title}
-                  detail="子セッション"
-                  accessibilityLabel={"子セッションを開く " + a.title}
-                  onPress={() => onOpenAgent(a.id)}
-                />
-              ))}
-              {helpers.map((a) => (
-                <Row
-                  key={"helper-" + a.id}
-                  colors={c}
-                  size={size}
-                  icon={taskIcon("Workflow")}
-                  label={a.name}
-                  detail="サブエージェント"
-                />
-              ))}
-              {work.map((item) => {
-                const name = item.description || item.command || item.id;
-                const time = new Date(item.startedAt);
-                return (
-                  <Row
-                    key={"work-" + item.id}
-                    colors={c}
-                    size={size}
-                    icon={taskIcon(
-                      item.kind === "monitor" ? "Activity" : "SquareTerminal",
-                    )}
-                    label={name}
-                    detail={
-                      (kinds[item.kind] ?? "その他") +
-                      (Number.isNaN(time.getTime())
-                        ? ""
-                        : " " +
-                          time.toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          }) +
-                          "〜")
+        {sections.map((s, i) => {
+          const isOpen = view[`${s.id}Open`];
+          const below = isOpen ? open[open.indexOf(s) + 1] : undefined;
+          return (
+            <React.Fragment key={s.id}>
+              <View
+                style={
+                  isOpen
+                    ? { height: heights[s.id], flexShrink: 0 }
+                    : { flexShrink: 0 }
+                }
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={s.title + "の展開切替"}
+                  accessibilityState={{ expanded: isOpen }}
+                  onPress={() => onView({ [`${s.id}Open`]: !isOpen })}
+                  onLayout={(e) => setHeaderHeight(e.nativeEvent.layout.height)}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: GAP,
+                    paddingVertical: HEADER_PAD,
+                    paddingHorizontal: EDGE,
+                    flexShrink: 0,
+                  }}
+                >
+                  <View
+                    style={{
+                      width: ICON,
+                      height: ICON,
+                      transform: [{ rotate: isOpen ? "90deg" : "0deg" }],
+                    }}
+                  >
+                    <Icon name="ChevronRight" size={ICON} color={c.foregroundMuted} />
+                  </View>
+                  <Text style={{ color: c.foreground, fontSize: size.base }}>
+                    {s.title}
+                  </Text>
+                  <Text numberOfLines={1} style={{ ...muted, flex: 1 }}>
+                    {s.summary}
+                  </Text>
+                </Pressable>
+                {isOpen && (
+                  <ScrollView
+                    style={{ flex: 1, minHeight: 0 }}
+                    onContentSizeChange={(_, height) =>
+                      setRowHeights((old) =>
+                        old[s.id] === height ? old : { ...old, [s.id]: height },
+                      )
                     }
                   >
-                    {item.canStop && (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={
-                          (confirming === item.id ? "停止を確定 " : "停止 ") +
-                          name
-                        }
-                        disabled={!!stopping}
-                        onPress={() => void stop(item)}
-                        style={{ paddingRight: GAP, paddingVertical: ROW_PAD }}
-                      >
-                        <Text style={{ ...muted, color: c.statusDanger }}>
-                          {stopping === item.id
-                            ? "停止中"
-                            : confirming === item.id
-                              ? "停止を確定"
-                              : "停止"}
-                        </Text>
-                      </Pressable>
-                    )}
-                  </Row>
-                );
-              })}
-              {!tasks && words("なし")}
-              {workProblem
-                ? words(workProblem)
-                : !agent.reportsTasks && words(unreported)}
-            </ScrollView>
-          )}
-        </View>
-        {both ? (
-          <View
-            {...divider.panHandlers}
-            accessibilityLabel="表示領域の境界。ドラッグで高さを調整"
-            onPointerEnter={() => setDividerHover(true)}
-            onPointerLeave={() => setDividerHover(false)}
-            style={[
-              { height: DIVIDER, justifyContent: "center", flexShrink: 0 },
-              // Web only; other platforms ignore it.
-              { cursor: "row-resize", userSelect: "none", touchAction: "none" } as object,
-            ]}
-          >
-            <View
-              style={{
-                height: dividerHover || dragged !== null ? 2 : 1,
-                backgroundColor:
-                  dividerHover || dragged !== null ? c.accent : c.border,
-              }}
-            />
-          </View>
-        ) : (
-          <View style={{ height: 1, backgroundColor: c.border, flexShrink: 0 }} />
-        )}
-        <View
-          style={
-            view.outputsOpen ? { flex: 1, minHeight: 0 } : { flexShrink: 0 }
-          }
-        >
-          {header("成果物", outputs.length, view.outputsOpen, () =>
-            onView({ outputsOpen: !view.outputsOpen }),
-          )}
-          {view.outputsOpen && (
-            <ScrollView style={{ flex: 1, minHeight: 0 }}>
-              {outputs.map((o) => {
-                const name = fileName(o.path);
-                return (
-                  <Row
-                    key={o.path}
-                    colors={c}
-                    size={size}
-                    icon={<Icon icon={fileIcon(name)} size={ICON} />}
-                    label={name}
-                    detail={
-                      names.get(name.toLowerCase())! > 1 ? folder(o.path) : undefined
-                    }
-                    accessibilityLabel={"成果物を開く " + o.path}
-                    onPress={() => openFile(o.path)}
-                  />
-                );
-              })}
-              {problem
-                ? words(problem)
-                : !outputs.length &&
-                  words(activity || !online ? "なし" : "読み込み中…")}
-              {activity?.truncated && words("直近の履歴のみを対象にしています")}
-            </ScrollView>
-          )}
-        </View>
+                    {s.rows()}
+                  </ScrollView>
+                )}
+              </View>
+              {below ? (
+                <Divider
+                  colors={c}
+                  onStart={() => {
+                    start.current = heights;
+                    moved.current = null;
+                  }}
+                  onMove={(dy) => {
+                    moved.current = resize(start.current, area, s.id, below.id, dy);
+                    setDragged(moved.current);
+                  }}
+                  onEnd={() => {
+                    if (moved.current)
+                      onView({ shares: { ...view.shares, ...moved.current } });
+                    setDragged(null);
+                  }}
+                  onCancel={() => setDragged(null)}
+                />
+              ) : i < sections.length - 1 ? (
+                <View style={{ height: 1, backgroundColor: c.border, flexShrink: 0 }} />
+              ) : null}
+            </React.Fragment>
+          );
+        })}
       </View>
     </View>
   );

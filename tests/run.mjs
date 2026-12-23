@@ -472,20 +472,197 @@ import { usageFromPlan } from "../server/devin-usage.ts";
 }
 {
   // Activity tab: heights of the two sections.
-  const { DIVIDER, sectionHeights, tasksShare } = await import("../client/activity-layout.ts");
-  const h = (area, rows, share = null) => sectionHeights({ area, header: 36, rows, share }).tasks;
-  assert.equal(h(800, 90), 126);
-  assert.equal(h(800, 900), 320);
-  assert.equal(h(800, 0), 88);
-  assert.equal(h(800, 0, 0.5), 400);
-  assert.equal(h(800, 0, 1), 800 - DIVIDER - 88);
-  assert.equal(h(100, 500, 0.9), (100 - DIVIDER) / 2);
-  assert.equal(h(0, 0), 0);
-  assert.equal(tasksShare(400, 800), 0.5);
-  assert.equal(tasksShare(-50, 800), 88 / 800);
-  assert.equal(tasksShare(10, 0), 0);
+  const { sectionHeights, resize } = await import("../client/activity-layout.ts");
+  const sec = (id, natural, share) => ({ id, natural, share });
+  const sum = (h) => Object.values(h).reduce((x, y) => x + y, 0);
+  assert.deepEqual(sectionHeights([], 800, "outputs"), {});
+  assert.deepEqual(sectionHeights([sec("tasks", 126), sec("outputs", 999)], 800, "outputs"), { tasks: 126, outputs: 674 });
+  assert.equal(sectionHeights([sec("tasks", 900), sec("outputs", 9)], 800, "outputs").tasks, 320);
+  assert.equal(sectionHeights([sec("tasks", 0), sec("outputs", 9)], 800, "outputs").tasks, 88);
+  assert.equal(sectionHeights([sec("tasks", 0, 0.5), sec("outputs", 9)], 800, "outputs").tasks, 400);
+  // Without the filler the last open section takes the rest.
+  assert.deepEqual(sectionHeights([sec("tasks", 100), sec("mcp", 100)], 500, "outputs"), { tasks: 100, mcp: 400 });
+  // Everything wants everything: all keep their least room and fit.
+  const six = ["changes", "tasks", "outputs", "rules", "skills", "mcp"].map((id) => sec(id, 900, 1));
+  const full = sectionHeights(six, 700, "outputs");
+  assert.ok(Math.abs(sum(full) - 700) < 1e-6 && Object.values(full).every((x) => x >= 88 - 1e-6));
+  assert.equal(sectionHeights(six, 300, "outputs").mcp, 50);
+  assert.equal(sectionHeights(six, -5, "outputs").mcp, 0);
+  // A divider changes the two sections beside it only, and the shares give the same heights back.
+  const from = { changes: 200, tasks: 200, outputs: 400 };
+  assert.deepEqual(resize(from, 800, "changes", "tasks", 50), { changes: 250 / 800, tasks: 150 / 800, outputs: 0.5 });
+  assert.equal(resize(from, 800, "changes", "tasks", 999).changes, 312 / 800);
+  assert.equal(resize(from, 800, "tasks", "outputs", -999).tasks, 88 / 800);
+  assert.deepEqual(resize(from, 0, "changes", "tasks", 5), {});
+  const back = resize(from, 800, "changes", "tasks", 50);
+  assert.deepEqual(sectionHeights(Object.keys(from).map((id) => sec(id, 1, back[id])), 800, "outputs"), { changes: 250, tasks: 150, outputs: 400 });
   const { fileIcon } = await import("../client/file-icons.ts");
   assert.notEqual(fileIcon("a.MD").svg, fileIcon("a.pdf").svg);
   assert.equal(fileIcon("a.xlsx").svg, fileIcon("a.pdf").svg);
   console.log("PASS activity tab section heights and file icons");
+}
+{
+  // Devin shells: listed only while their process exists.
+  const { mkdtempSync, appendFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createShellReader, commandOf, parseStarts } = await import("../server/devin-shells.ts");
+  assert.equal(commandOf('"C:\\Git\\bash.exe" -lc "npm run \\"dev\\"\n x"'), 'npm run "dev" x');
+  assert.equal(commandOf("bash.exe"), "");
+  const dir = mkdtempSync(join(tmpdir(), "sbe-shells-"));
+  try {
+    const began = new Date(2026, 11, 23, 10, 0, 0).getTime();
+    const file = join(dir, "devin-next_20261223-100000_500.log");
+    const start = (id, at) =>
+      `${new Date(at).toISOString()}  INFO toolbox::tools::exec::session_manager: session_id=${id} [create_session] creating RawExec session\n`;
+    // The inventory line names other sessions and must not match.
+    appendFileSync(join(dir, "devin-next_20261223-100001_501.log"), "ids=calm-owl,x\nSaved for session calm-owl-two\n");
+    appendFileSync(file, "Saved 1 message nodes for session calm-owl\n");
+    let now = began + 10000, queries = 0, broken = false;
+    const alive = new Set([500, 501]);
+    let family = [{ pid: 500, parent: 1, name: "devin.exe", born: began + 300, command: "devin acp" }];
+    const spawn = (pid, born, name = "bash.exe", command = `bash.exe -c "job ${pid}"`) => {
+      alive.add(pid);
+      family.push({ pid, parent: 500, name, born, command });
+    };
+    const end = (pid) => { alive.delete(pid); family = family.filter((p) => p.pid !== pid); };
+    const read = createShellReader({
+      dirs: [dir, join(dir, "missing")], alive: (p) => alive.has(p), now: () => now,
+      family: async () => { queries++; if (broken) throw Error("no answer"); return family; },
+    });
+    const ids = async () => (await read("calm-owl")).map((s) => s.id + ":" + s.command);
+    assert.deepEqual(await ids(), []);
+    assert.equal(queries, 0);
+    // A short command: already gone when the processes are queried.
+    appendFileSync(file, start("aaa111", now));
+    // A long one, beside an MCP server that started at the same moment.
+    spawn(600, now + 520); spawn(601, now + 505, "node.exe", "node mcp.js");
+    appendFileSync(file, start("bbb222", now + 500));
+    now += 1000;
+    assert.deepEqual(await ids(), []);
+    now += 3000;
+    const shown = await ids();
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0], "bbb222:job 600");
+    const before = queries;
+    now += 4000;
+    assert.equal((await ids()).length, 1);
+    assert.equal(queries, before);
+    end(600);
+    assert.deepEqual(await ids(), []);
+    // The id of an ended shell goes to another program: found at the next check.
+    appendFileSync(file, start("ccc333", now)); spawn(700, now + 10);
+    now += 3000;
+    assert.deepEqual(await ids(), ["ccc333:job 700"]);
+    end(700); alive.add(700);
+    now += 31000;
+    assert.deepEqual(await ids(), []);
+    // A line still being written waits; a failed query rejects instead of listing something.
+    const half = start("ddd444", now);
+    appendFileSync(file, half.slice(0, 60)); spawn(800, now + 10);
+    now += 3000;
+    assert.deepEqual(await ids(), []);
+    appendFileSync(file, half.slice(60));
+    broken = true;
+    await assert.rejects(ids(), /no answer/);
+    broken = false;
+    assert.deepEqual(await ids(), ["ddd444:job 800"]);
+    // Two at once keep their own ids, whatever order the system lists them in.
+    appendFileSync(file, start("eee001", now) + start("eee002", now + 900));
+    spawn(902, now + 910, "bash.exe", 'bash.exe -c "two"'); spawn(901, now + 10, "bash.exe", 'bash.exe -c "one"');
+    now += 4000;
+    assert.deepEqual((await ids()).sort(), ["ddd444:job 800", "eee001:one", "eee002:two"]);
+    // Devin itself is gone.
+    alive.delete(500);
+    assert.deepEqual(await ids(), []);
+    assert.equal(parseStarts("x\n\x1b[2m" + start("eee555", began).replace("  INFO", "\x1b[0m  INFO")).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  console.log("PASS Devin shells are listed only while their process exists");
+}
+{
+  // Changes and uses in a session's history.
+  const { countDiff, countUnified, fileChanges } = await import("../client/activity-changes.ts");
+  assert.deepEqual(countDiff("a\nb\nc\n", "a\nX\nc\nd\n"), { added: 2, removed: 1 });
+  assert.deepEqual(countDiff("a\r\nb", "a\nb\n"), { added: 0, removed: 0 });
+  assert.deepEqual(countDiff("", "a\nb"), { added: 2, removed: 0 });
+  assert.deepEqual(countDiff("a\nb\nc", "b"), { added: 0, removed: 2 });
+  assert.deepEqual(countUnified("--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-old\n+new\n+++ more\n same"), { added: 2, removed: 1 });
+  const same = (p) => p.toLowerCase();
+  const n = (added, removed) => ({ added, removed });
+  const [b2, a2] = fileChanges([
+    { seq: 1, path: "A", whole: true, lines: n(10, 0) }, { seq: 2, path: "a", whole: false, lines: n(3, 1) },
+    { seq: 3, path: "B", whole: false, lines: n(5, 2) }, { seq: 4, path: "B", whole: false, lines: n(1, 4) },
+  ], same);
+  assert.deepEqual([a2.path, a2.created, a2.added, a2.removed], ["A", true, 12, 0]);
+  assert.deepEqual([b2.created, b2.added, b2.removed, b2.partial], [false, 6, 6, false]);
+  // A rewrite of a file the session made counts what is there now; of another file it is unknown.
+  assert.equal(fileChanges([{ seq: 1, path: "A", whole: true, lines: n(10, 0) }, { seq: 2, path: "A", whole: true, lines: n(4, 0) }], same)[0].added, 4);
+  assert.equal(fileChanges([{ seq: 1, path: "A", whole: false, lines: n(1, 1) }, { seq: 2, path: "A", whole: true, lines: n(4, 0) }], same)[0].partial, true);
+  assert.equal(fileChanges([{ seq: 1, path: "A", whole: false, lines: null }], same)[0].partial, true);
+  const { collect, changesOf, usesOf } = await import("../client/activity.ts");
+  const call = (callId, name, detail, status = "completed") => ({ type: "tool_call", callId, name, status, detail });
+  const rows = [
+    call("1", "Wrote x", { type: "write", filePath: "src\\new.ts", content: "a\nb\n" }),
+    call("2", "Edit", { type: "edit", filePath: "C:/P/old.ts", oldString: "a", newString: "b\nc" }),
+    call("3", "Edit", { type: "edit", filePath: "C:/P/old.ts", oldString: "a", newString: "b" }, "failed"),
+    call("4", "Wrote t", { type: "write", filePath: "C:/Users/x/AppData/Local/Temp/t.ts", content: "a" }),
+    call("5", "Invoked skill claude:xlcom", { type: "unknown" }), call("6", "Called run_op from xlcom", { type: "unknown" }),
+    call("7", "Listed MCP tools for xlcom", { type: "unknown" }),
+  ].map((item, i) => ({ item, seq: i + 1 }));
+  const once = collect(rows, "C:/P");
+  // The last known rows are read again: they must not count twice.
+  const twice = collect(rows, "C:/P", once);
+  for (const x of [once, twice]) {
+    assert.deepEqual(changesOf(x).map((f) => [f.path, f.created, f.added, f.removed]), [["C:/P/old.ts", false, 2, 1], ["C:/P/src/new.ts", true, 2, 0]]);
+    assert.deepEqual([...usesOf(x, "skill"), ...usesOf(x, "mcp")], [["xlcom", 1], ["xlcom", 1]]);
+  }
+  console.log("PASS session changes and uses of skills and MCP servers");
+}
+{
+  // Rules, skills and MCP servers from Devin's lists and log.
+  const { createContextReader, parseMcpLog } = await import("../server/devin-context.ts");
+  const lists = {
+    rules: "Rules  2 available\n\n  AGENTS  Standard  always-on · C:\\p q\\AGENTS.md\n  long name  Claude    glob: *.ts · C:\\r.md\n",
+    skills: "Skills  4 available\n\n  /claude:xlcom           user, model  Excel  fast\n  /windsurf-next:xlcom    user, model  Excel\n  /C:\\p:own              user, model  Own\n  devin-cli               model        Docs\n",
+    mcp: "Configured MCP servers\n\n  ✗ off one  (disabled)\n    URL: http://x/?key=SECRET\n\n  • good\n    Command: x --token SECRET\n    Source: y\n\n  • bad\n\n  • late\n",
+  };
+  const line = (s) => "2026-12-23T07:00:00.0Z  INFO toolbox::tools::mcp: output_channel=\"MCP: x\" " + s + "\n";
+  const text = line("Connecting to MCP server 'good'") + line("MCP server 'good' connected successfully") + line("Connecting to MCP server 'bad'") +
+    line("MCP server 'bad' connection failed: closed") + line("MCP server 'paseo' connected successfully") + line("Connecting to MCP server 'slow'") +
+    "2026-12-23T07:00:00.0Z  INFO other: MCP server 'good' connection failed\n";
+  assert.equal(parseMcpLog("").size, 0);
+  let now = 0, runs = 0, log = { file: "f", pid: 1, began: 0 }, broken = false;
+  const read = createContextReader({
+    run: async ([what]) => { runs++; if (broken) throw Error("no devin"); return lists[what]; },
+    log: async () => log, text: async () => text, now: () => now,
+  });
+  const r = await read("s", "C:/p");
+  assert.deepEqual(r.rules.map((x) => [x.name, x.when, x.path]), [["AGENTS", "always-on", "C:\\p q\\AGENTS.md"], ["long name", "glob: *.ts", "C:\\r.md"]]);
+  assert.deepEqual(r.skills.map((x) => [x.name, x.sources, x.description]), [["devin-cli", [], "Docs"], ["own", ["C:\\p"], "Own"], ["xlcom", ["claude", "windsurf-next"], "Excel  fast"]]);
+  assert.deepEqual(Object.fromEntries(r.mcp.map((x) => [x.name, x.state])), { "off one": "disabled", good: "connected", bad: "failed", late: "unused", paseo: "connected", slow: "connecting" });
+  assert.ok(!JSON.stringify(r).includes("SECRET"));
+  await read("s", "C:/p");
+  assert.equal(runs, 3);
+  // The session is not open: only the settings are known.
+  log = null; now = 31000;
+  const closed = await read("s", "C:/p");
+  assert.equal(runs, 6);
+  assert.equal(closed.open, false);
+  assert.equal(closed.mcp.find((x) => x.name === "good").state, "configured");
+  const lost = createContextReader({ run: async ([w]) => lists[w], log: async () => { throw Error("busy"); }, text: async () => "", now: () => 0 });
+  assert.equal((await lost("s", "C:/p")).open, null);
+  // An empty answer about a process is asked again, and is never taken for an ended one.
+  const { windowsFamily } = await import("../server/devin-shells.ts");
+  const answers = ["", '{"pid":5,"parent":1,"name":"devin.exe","born":1,"command":""}', "", "[]"];
+  const family = windowsFamily(async () => ({ stdout: answers.shift() }));
+  assert.equal((await family(5)).length, 1);
+  await assert.rejects(family(5), /取得できません/);
+  assert.equal(answers.length, 0);
+  broken = true; now = 90000;
+  await assert.rejects(read("s", "C:/p"), /no devin/);
+  broken = false;
+  assert.equal((await read("s", "C:/p")).rules.length, 2);
+  console.log("PASS Devin rules, skills and MCP states without their commands");
 }

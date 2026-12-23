@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.38
+
+- The activity tab lists the shell commands a Devin session is running, in the foreground or the background. Devin does not report them to Paseo, so the host reads them from Devin's own log and processes, without changing anything. Each command has its own process, and a command is listed only while that process exists, so an ended one leaves the list within a few seconds. Windows only. Devin has no way to stop them from here.
+- New section, closed at first: the files the session wrote or edited, with added and removed lines in the header and per file. It is counted from the session's history, so it works outside Git, but a file changed by a shell command is not in it.
+- New sections for Devin sessions, closed at first: rules, skills and MCP servers, with the ones the session used first. MCP servers show whether the running session is connected to them. Read only; the commands and addresses of MCP servers are not sent to the app.
+- Any two open sections can be resized with the divider between them. A height set in alpha.37 is not carried over.
+
 ## 0.1.0-alpha.37
 
 - The activity panel moved from the bottom of the session list to a tab of the right side panel, beside Files and Changes. Open it with the アクティビティ button above the session list, the panel's + menu, or the Command Center. The setting that turned the old panel off is gone: close the tab instead.

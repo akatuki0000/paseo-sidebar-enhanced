@@ -23,6 +23,57 @@ export const devinAnnotations = defineRpc({
   }),
 });
 
+// Commands a Devin session is running now, measured from its processes on the host.
+export const devinShells = defineRpc({
+  name: "devin.shells",
+  input: z.object({ agent: z.string().uuid() }),
+  output: z.object({
+    // False where the host cannot tell (not Windows, or not a Devin session).
+    available: z.boolean(),
+    shells: z.array(
+      z.object({ id: z.string(), command: z.string(), startedAt: z.string() }),
+    ),
+  }),
+});
+
+// Rules, skills and MCP servers of a Devin session. Read only.
+export const devinContext = defineRpc({
+  name: "devin.context",
+  input: z.object({ agent: z.string().uuid() }),
+  output: z.object({
+    // The session's Devin is running, so MCP states are those of its connections. Null: unknown.
+    open: z.boolean().nullable(),
+    rules: z.array(
+      z.object({
+        name: z.string(),
+        source: z.string(),
+        when: z.string(),
+        path: z.string(),
+      }),
+    ),
+    skills: z.array(
+      z.object({
+        name: z.string(),
+        sources: z.array(z.string()),
+        description: z.string(),
+      }),
+    ),
+    mcp: z.array(
+      z.object({
+        name: z.string(),
+        state: z.enum([
+          "connected",
+          "connecting",
+          "failed",
+          "disabled",
+          "unused",
+          "configured",
+        ]),
+      }),
+    ),
+  }),
+});
+
 // "Devin child session": a new session that starts with a summary of its parent. Devin
 // Desktop makes the summary with its own summary agent and attaches it as a hidden
 // <parent_session_context> block. A plugin cannot call that agent, so the parent itself is

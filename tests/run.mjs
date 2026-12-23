@@ -707,3 +707,92 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   assert.deepEqual(family(tree(items, [], false, "", "RUN").rows.get(k("top"))), [k("top"), k("kid2")]);
   console.log("PASS parent checkbox: all, itself, those under it, none");
 }
+{
+  // Quota from Devin's server, with the saved values as the fallback.
+  const { planFromStatus, fetchDevinPlan, readDevinKey } = await import("../server/devin-quota.ts");
+  const { readDevinUsage } = await import("../server/devin-usage.ts");
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const status = (plan, info = {}) => ({ userStatus: { planStatus: { planInfo: { planName: "Pro", billingStrategy: "BILLING_STRATEGY_QUOTA", ...info }, ...plan } } });
+  const full = status({ dailyQuotaRemainingPercent: 88, weeklyQuotaRemainingPercent: 94, overageBalanceMicros: "2500000", dailyQuotaResetAtUnix: "1800000000", weeklyQuotaResetAtUnix: "1800400000" });
+  const KEY = "synthetic-key";
+  const saved = async () => ({ status: "available", planLabel: "Pro", windows: [{ id: "daily", label: "Daily", usedPct: 9 }] });
+  const live = await readDevinUsage({ key: async () => KEY, plan: async () => planFromStatus(full), cached: saved });
+  assert.deepEqual(live.windows.map((w) => [w.id, w.remainingPct]), [["daily", 88], ["weekly", 94]]);
+  assert.equal(live.windows[0].resetsAt, new Date(1800000000000).toISOString());
+  assert.equal(live.balances[0].remaining, 2.5);
+  assert.equal(live.planLabel, "Pro");
+  assert(live.observedAt && !live.details);
+  // A used-up quota is left out of the answer.
+  assert.equal(planFromStatus(status({ weeklyQuotaRemainingPercent: 40 })).quota.dailyRemainingPercent, 0);
+  assert.equal(planFromStatus(status({}, { billingStrategy: "BILLING_STRATEGY_CREDITS" })), null);
+  assert.equal(planFromStatus({}), null);
+  // One request, to the fixed address, without following redirects.
+  const calls = [];
+  const answer = (code, body) => async (url, init) => (calls.push([url, init]), new Response(JSON.stringify(body), { status: code }));
+  assert.equal((await fetchDevinPlan(KEY, answer(200, full))).quota.dailyRemainingPercent, 88);
+  assert.equal(calls[0][0], "https://server.codeium.com/exa.seat_management_pb.SeatManagementService/GetUserStatus");
+  assert.equal(calls[0][1].redirect, "error");
+  // Failures fall back to the saved values, and never repeat the key.
+  for (const [request, expected] of [
+    [answer(401, { message: KEY }), /ログインが無効/],
+    [answer(500, { message: KEY }), /500/],
+    [answer(200, {}), /残量がありません/],
+    [async () => { throw Error("failed with " + KEY); }, /接続できません/],
+  ]) {
+    const r = await readDevinUsage({ key: async () => KEY, plan: (k) => fetchDevinPlan(k, request), cached: saved });
+    assert.equal(r.status, "available");
+    assert.equal(r.planLabel, "Pro · 保存値");
+    assert.match(r.details[0].value, expected);
+    assert(!JSON.stringify(r).includes(KEY));
+  }
+  const none = await readDevinUsage({ key: async () => null, cached: async () => ({ status: "error", error: "x" }) });
+  assert.equal(none.status, "error");
+  // Only a login for the official server is used.
+  const dir = mkdtempSync(join(tmpdir(), "sbe-key-"));
+  try {
+    mkdirSync(join(dir, "devin", "cli-next"), { recursive: true });
+    const file = join(dir, "devin", "cli-next", "credentials.toml");
+    const write = (url) => writeFileSync(file, 'windsurf_api_key = "' + KEY + '"\napi_server_url = "' + url + '"\n');
+    assert.equal(await readDevinKey({ APPDATA: join(dir, "none") }), null);
+    write("https://server.codeium.com");
+    assert.equal(await readDevinKey({ APPDATA: dir }), KEY);
+    write("https://example.invalid");
+    assert.equal(await readDevinKey({ APPDATA: dir }), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  console.log("PASS devin usage from the server, saved values as the fallback");
+}
+{
+  // Pressing Refresh repeatedly does not repeat the request.
+  const { limitInterval, MIN_INTERVAL_MS } = await import("../server/devin-usage.ts");
+  assert.equal(MIN_INTERVAL_MS, 30000);
+  let clock = 1000, count = 0, release;
+  const read = limitInterval(() => (count++, new Promise((ok) => (release = ok))), MIN_INTERVAL_MS, () => clock);
+  const burst = Array.from({ length: 20 }, () => read());
+  clock += 60000;
+  const late = read();
+  assert.equal(count, 1, "one request while it runs, even past the interval");
+  release("first");
+  assert.deepEqual([...new Set(await Promise.all([...burst, late]))], ["first"]);
+  clock = 1000 + MIN_INTERVAL_MS - 1;
+  assert.equal(await read(), "first");
+  assert.equal(count, 1);
+  clock = 1000 + MIN_INTERVAL_MS;
+  const next = read();
+  release("second");
+  assert.equal(await next, "second");
+  assert.equal(count, 2);
+  // A failure is held for the interval too, then tried again.
+  let fails = 0;
+  const failing = limitInterval(async () => { fails++; throw Error("x"); }, 10, () => clock);
+  await assert.rejects(failing());
+  await assert.rejects(failing());
+  assert.equal(fails, 1);
+  clock += 10;
+  await assert.rejects(failing());
+  assert.equal(fails, 2);
+  console.log("PASS devin usage request interval");
+}

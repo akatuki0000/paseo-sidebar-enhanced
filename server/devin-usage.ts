@@ -1,4 +1,5 @@
 import type { UsageReport, UsageWindow } from "@getpaseo/plugin/server";
+import { fetchDevinPlan, readDevinKey } from "./devin-quota.ts";
 import { readStateRows } from "./devin-state.ts";
 
 const KEY = "windsurf.reactSettings.cachedPlanInfoData:%";
@@ -21,7 +22,7 @@ const tone = (used: number | null): UsageWindow["tone"] =>
         ? "warning"
         : "ok";
 
-/** Devin Desktop caches the account's plan and quota; this turns that cache into a report. */
+/** Turns a plan with its quota, in the shape Devin Desktop caches it, into a report. */
 export function usageFromPlan(
   plan: unknown,
   observedAt?: string,
@@ -99,7 +100,10 @@ export function usageFromPlan(
   };
 }
 
-export async function readDevinUsage(file?: string): Promise<UsageReport> {
+/** The values Devin Desktop saved when it last ran; they can be old. */
+export async function readCachedDevinUsage(
+  file?: string,
+): Promise<UsageReport> {
   const r = await readStateRows(KEY, file);
   if (!r.available) return { status: "error", error: r.reason };
   for (const row of r.rows) {
@@ -120,3 +124,72 @@ export async function readDevinUsage(file?: string): Promise<UsageReport> {
       "Devin Desktop に使用状況のキャッシュがありません。Devin Desktop を一度開いてください",
   };
 }
+
+/** Current values from Devin's server; the saved ones, marked as such, when that fails. */
+export async function readDevinUsage(
+  deps: {
+    key?: () => Promise<string | null>;
+    plan?: (key: string) => Promise<unknown>;
+    cached?: () => Promise<UsageReport>;
+  } = {},
+): Promise<UsageReport> {
+  let reason = "Devin のログイン情報が見つかりません";
+  try {
+    const key = await (deps.key ?? readDevinKey)();
+    if (key) {
+      const report = usageFromPlan(
+        await (deps.plan ?? fetchDevinPlan)(key),
+        new Date().toISOString(),
+      );
+      if (report) return report;
+      reason = "Devin のサーバーの応答に残量がありません";
+    }
+  } catch (e) {
+    reason = e instanceof Error ? e.message : "不明なエラー";
+  }
+  const saved = await (deps.cached ?? readCachedDevinUsage)();
+  if (saved.status !== "available") return { status: "error", error: reason };
+  return {
+    ...saved,
+    planLabel: [saved.planLabel, "保存値"].filter(Boolean).join(" · "),
+    details: [
+      {
+        id: "stale",
+        label: "古い可能性があります",
+        value: "Devin Desktop の保存値です。" + reason,
+        tone: "warning",
+      },
+    ],
+  };
+}
+
+/** Devin's server is asked at most this often, however often Refresh is pressed. */
+export const MIN_INTERVAL_MS = 30000;
+
+/**
+ * Runs `read` at most once per interval, counted from its start. Calls in between, and calls
+ * while one is running, get that same result, a failed one included.
+ */
+export function limitInterval<T>(
+  read: () => Promise<T>,
+  intervalMs: number,
+  // Not the wall clock, which can be set back.
+  now: () => number = () => performance.now(),
+): () => Promise<T> {
+  let last: { at: number; result: Promise<T> } | null = null;
+  let running = false;
+  return () => {
+    if (last && (running || now() - last.at < intervalMs)) return last.result;
+    running = true;
+    const result = read().finally(() => {
+      running = false;
+    });
+    last = { at: now(), result };
+    return result;
+  };
+}
+
+export const currentDevinUsage = limitInterval(
+  () => readDevinUsage(),
+  MIN_INTERVAL_MS,
+);

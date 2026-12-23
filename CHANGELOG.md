@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.41
+
+- Fix: the Devin usage stayed at an old value until Devin Desktop was started, and Refresh did not change it. Only Devin Desktop's saved copy was read, which changes only while Desktop runs. The current quota is now asked from Devin's own server (`GetUserStatus`, the request the `devin` CLI makes at every start).
+- This needs the login key Devin Next saved in `credentials.toml`. It is read for each request, sent only to the fixed address `https://server.codeium.com` (redirects are refused), and never stored, logged or shown. A login for another server is not used.
+- The server is asked at most once every 30 seconds; pressing Refresh more often shows the previous result.
+- When the server cannot be asked, the saved values are shown, marked "保存値" with the reason. The API is not public and may change.
+
 ## 0.1.0-alpha.40
 
 - The checkbox of a session with sessions under it has one more step: everything under it, the session only, only those under it, nothing.

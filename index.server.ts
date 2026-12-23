@@ -35,7 +35,11 @@ import {
   summarizeParent,
 } from "./shared/devin.ts";
 import { readDevinAnnotations } from "./server/devin-state.ts";
-import { readDevinUsage } from "./server/devin-usage.ts";
+import {
+  readCachedDevinUsage,
+  currentDevinUsage,
+} from "./server/devin-usage.ts";
+import { readDevinKey } from "./server/devin-quota.ts";
 import { createContextReader } from "./server/devin-context.ts";
 import {
   createShellReader,
@@ -104,7 +108,8 @@ export default function contribute(server: PluginServerContext) {
         return known.log;
       owned.delete(session);
       const log = await findLog(processes, session);
-      if (!log || !isLogOwner(log, await processes.family(log.pid))) return null;
+      if (!log || !isLogOwner(log, await processes.family(log.pid)))
+        return null;
       owned.set(session, { log, until: Date.now() + 300000 });
       return log;
     },
@@ -114,8 +119,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(devinContext, async ({ agent }, { paseo }) => {
     const a = (await paseo.agents.ref(agent).refresh())?.agent;
     const session = a && devinSessionIdOf(a);
-    if (!a?.cwd || !session)
-      throw Error("Devin のセッションを特定できません");
+    if (!a?.cwd || !session) throw Error("Devin のセッションを特定できません");
     return readContext(session, a.cwd);
   });
   // Paseo agent → Devin session. It does not change while the agent exists.
@@ -226,12 +230,13 @@ export default function contribute(server: PluginServerContext) {
     input: z.object({}),
     cacheTtlMs: 60000,
     async discover() {
-      const usage = await readDevinUsage();
-      return usage.status === "available"
+      // Local files only: the server is asked by fetch.
+      return (await readDevinKey()) ||
+        (await readCachedDevinUsage()).status === "available"
         ? [
             {
               key: "devin-desktop",
-              label: "Devin Desktop",
+              label: "Devin",
               harness: "Devin",
               input: {},
             },
@@ -239,7 +244,7 @@ export default function contribute(server: PluginServerContext) {
         : [];
     },
     async fetch() {
-      return readDevinUsage();
+      return currentDevinUsage();
     },
   });
   server.handle(devinAnnotations, async (input, { paseo }) => {

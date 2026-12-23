@@ -877,3 +877,74 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   assert.deepEqual(quotaOf({ status: "error", error: "e" }), { live: false, reason: "e", windows: [] });
   console.log("PASS devin quota follows the end of a turn");
 }
+{
+  // Connections: accounts and addresses only.
+  const { hideSecrets, plainAddress } = await import("../server/redact.ts");
+  const { createConnectionReader, parseGhJson, parseGhText, parseRemotes } = await import("../server/connections.ts");
+  const { parseDatabases } = await import("../server/devin-context.ts");
+  for (const text of [
+    "x --token S3CRET y", "x --api-key=S3CRET", "DB_PASSWORD='S3CRET' run", '{"api_key": "S3CRET"}',
+    "psql postgres://me:S3CRET@db/x", 'curl -H "Authorization: Bearer S3CRET-S3CRET"', "echo ghp_S3CRETS3CRET",
+  ]) assert(!hideSecrets(text).includes("S3CRET"), text);
+  for (const text of ["npm run token test", "node build.js --watch", "git log -n 3"]) assert.equal(hideSecrets(text), text);
+  assert.equal(plainAddress("https://me:S3CRET@github.com/o/r.git?x=1"), "https://github.com/o/r.git");
+  assert.equal(plainAddress("git@github.com:o/r.git"), "github.com:o/r.git");
+  assert.equal(plainAddress("C:\\repo\\a"), "C:\\repo\\a");
+  const json = JSON.stringify({ hosts: { "github.com": [
+    { state: "success", active: true, login: "one", token: "S3CRET" }, { state: "error", active: false, login: "two" }] } });
+  const accounts = [{ host: "github.com", name: "one", active: true, valid: true }, { host: "github.com", name: "two", active: false, valid: false }];
+  assert.deepEqual(parseGhJson(json), { state: "ok", accounts });
+  assert.equal(parseGhJson('{"hosts":{}}').state, "none");
+  assert.deepEqual(parseGhText("github.com\n  ✓ Logged in to github.com account one (keyring)\n  - Active account: true\n  X Failed to log in to github.com account two (x)\n  - Active account: false\n"), { state: "ok", accounts });
+  assert.equal(parseGhText("You are not logged into any GitHub hosts.").state, "none");
+  assert.equal(parseGhText("").state, "unknown");
+  assert.deepEqual(parseRemotes("origin\thttps://u:S3CRET@h/r (fetch)\norigin\thttps://u:S3CRET@h/r (push)\n"), [{ name: "origin", address: "https://h/r" }]);
+  let now = 0, ghRuns = 0;
+  const fail = (o) => Promise.reject(Object.assign(Error("x"), o));
+  const reader = createConnectionReader((command, args) => {
+    if (command === "gh") return ghRuns++, Promise.resolve({ stdout: json, stderr: "" });
+    return Promise.resolve({ stdout: args[0] === "branch" ? "main\n" : "origin\tgit@h:o/r (fetch)\n", stderr: "" });
+  }, () => now);
+  const got = await reader("C:/p");
+  assert.deepEqual(got.git, { state: "ok", branch: "main", remotes: [{ name: "origin", address: "h:o/r" }] });
+  assert(!JSON.stringify(got).includes("S3CRET"));
+  await reader("C:/q");
+  assert.equal(ghRuns, 1);
+  now = 300000;
+  await reader("C:/q");
+  assert.equal(ghRuns, 2);
+  const bare = await createConnectionReader((command) =>
+    command === "gh" ? fail({ code: "ENOENT" }) : fail({ code: 128, stderr: "fatal: not a git repository" }))("C:/p");
+  assert.deepEqual([bare.github.state, bare.git.state], ["unknown", "none"]);
+  const odd = await createConnectionReader(() => fail({ code: 128, stderr: "fatal: dubious ownership" }))("C:/p");
+  assert.equal(odd.git.state, "unknown");
+  const databases = parseDatabases(
+    "Configured MCP servers\n\n  ✗ MariaDB_MCP  (disabled)\n    URL: http://127.0.0.1:9001/S3CRET?key=S3CRET\n\n  • notes\n    Command: x --token S3CRET\n\n" +
+    "  • pg\n    Command: npx server-postgres postgres://me:S3CRET@db.test:5432/shop?ssl=S3CRET\n    Source: y\n\n  • lite\n    Command: sqlite-mcp --key S3CRET\n");
+  assert.deepEqual(databases, [
+    { name: "MariaDB_MCP", address: "http://127.0.0.1:9001" }, { name: "pg", address: "postgres://db.test:5432/shop" }, { name: "lite", address: "" }]);
+  console.log("PASS connections: accounts and addresses without logins");
+}
+{
+  // Running calls, the programs below a shell, and the id Paseo has Devin's icon for.
+  const { collect, runningCall } = await import("../client/activity.ts");
+  const { processTree } = await import("../server/devin-shells.ts");
+  const { iconProvider } = await import("../shared/devin.ts");
+  const call = (detail, status = "running", callId = "c", name = "t") => ({ type: "tool_call", callId, name, status, detail });
+  assert.deepEqual(runningCall(call({ type: "edit", filePath: "C:\\w\\a.ts" })), { kind: "edit", label: "a.ts", path: "C:\\w\\a.ts" });
+  assert.equal(runningCall(call({ type: "fetch", url: "https://u:p@h.test/a?key=S3CRET" })).label, "https://h.test/a");
+  assert.deepEqual(runningCall(call({ type: "unknown" }, "running", "c", "Called find from serena")), { kind: "mcp", label: "serena · find" });
+  assert.equal(runningCall(call({ type: "shell", command: "x" }, "completed")), null);
+  assert.equal(runningCall(call({ type: "sub_agent" })), null);
+  const first = collect([{ seq: 1, item: call({ type: "search", query: "foo" }) }], "C:/w");
+  assert.equal(first.calls.c.label, "foo");
+  assert.equal(collect([{ seq: 2, item: call({ type: "search", query: "foo" }, "completed") }], "C:/w", first).calls.c, null);
+  const p = (pid, parent, born, name, command = name) => ({ pid, parent, born, name, command });
+  const below = processTree(
+    [p(1, 0, 10, "bash.exe"), p(3, 2, 30, "python.exe", "python  a.py --token S3CRET"), p(2, 1, 20, "node.exe"), p(4, 1, 5, "old.exe"), p(5, 1, 21, "conhost.exe"), p(9, 8, 40, "other.exe")],
+    { pid: 1, born: 10 });
+  assert.deepEqual(below, [
+    { pid: 2, name: "node", command: "node.exe", depth: 0 }, { pid: 3, name: "python", command: "python a.py --token ***", depth: 1 }]);
+  assert.deepEqual(["devin-acp", "devin-dab", "codex"].map(iconProvider), ["devin", "devin", "codex"]);
+  console.log("PASS running calls, programs below a shell, Devin icon id");
+}

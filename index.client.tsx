@@ -82,6 +82,7 @@ import { tree, key, flatten, type Row } from "./client/tree.ts";
 import {
   devinAnnotations,
   isDabProvider,
+  iconProvider,
   isDevinProvider,
   summarizeParent,
 } from "./shared/devin.ts";
@@ -119,6 +120,7 @@ const activityPrefs = defineSettings({
   schema: z.object({
     tasksOpen: z.boolean().default(true),
     outputsOpen: z.boolean().default(true),
+    connectionsOpen: z.boolean().default(true),
     changesOpen: z.boolean().default(false),
     rulesOpen: z.boolean().default(false),
     skillsOpen: z.boolean().default(false),
@@ -2022,7 +2024,7 @@ function Sidebar({
           style={{ ...line, marginRight: 4 }}
         >
           <ProviderIcon
-            provider={dab ? "devin-acp" : provider}
+            provider={iconProvider(provider)}
             size={s.large ? 20 : 17}
             color={c.foreground}
           />
@@ -4190,6 +4192,7 @@ function ActivityTab({
       : {
           tasksOpen: true,
           outputsOpen: true,
+          connectionsOpen: true,
           changesOpen: false,
           rulesOpen: false,
           skillsOpen: false,

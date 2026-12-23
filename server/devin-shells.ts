@@ -1,5 +1,6 @@
 import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { hideSecrets } from "./redact.ts";
 
 // Commands a Devin session is running right now. Devin does not report them to Paseo, but:
 // - each devin.exe writes its own log (name: start time and process id), which names its session
@@ -38,7 +39,7 @@ export function commandOf(line: string) {
   const m = /\s(?:-[a-z]*c|-Command|\/c)\s+([\s\S]+)$/i.exec(line);
   let text = (m?.[1] ?? "").trim();
   if (/^"[\s\S]*"$/.test(text)) text = text.slice(1, -1).replace(/\\"/g, '"');
-  return text.replace(/\s+/g, " ").trim().slice(0, 300);
+  return hideSecrets(text.replace(/\s+/g, " ").trim()).slice(0, 4000);
 }
 export function parseStarts(text: string) {
   const out: { id: string; at: number }[] = [];
@@ -186,7 +187,7 @@ export function createShellReader(deps: Deps) {
     }));
   }
   // One read per session at a time: several open tabs share it.
-  return (session: string) => {
+  const shells = (session: string) => {
     let job = jobs.get(session);
     if (!job) {
       job = list(session).finally(() => jobs.delete(session));
@@ -194,6 +195,13 @@ export function createShellReader(deps: Deps) {
     }
     return job;
   };
+  return Object.assign(shells, {
+    /** The process of a shell that was listed; null once it has ended. */
+    process(session: string, shell: string) {
+      const s = states.get(session)?.running.get(shell);
+      return s && deps.alive(s.pid) ? { pid: s.pid, born: s.born } : null;
+    },
+  });
 }
 export const devinLogDirs = (env = process.env) =>
   env.APPDATA
@@ -236,4 +244,57 @@ export const windowsFamily =
       if (rows.some((p) => p.pid === pid)) return rows;
     }
     throw Error("プロセスの情報を取得できません");
+  };
+
+export type Below = { pid: number; name: string; command: string; depth: number };
+/** The programs below a process, parents first, from a list that may hold others. */
+export function processTree(rows: Child[], root: { pid: number; born: number }): Below[] {
+  const out: Below[] = [];
+  const seen = new Set([root.pid]);
+  const add = (parent: { pid: number; born: number }, depth: number) => {
+    const own = rows
+      // A process id is used again: a real child is not older than its parent.
+      .filter((p) => p.parent === parent.pid && p.born >= parent.born && !seen.has(p.pid))
+      .sort((a, b) => a.born - b.born);
+    for (const p of own) {
+      seen.add(p.pid);
+      const hidden = /^conhost(\.exe)?$/i.test(p.name);
+      if (!hidden)
+        out.push({
+          pid: p.pid,
+          name: p.name.replace(/\.exe$/i, ""),
+          command: hideSecrets(p.command.replace(/\s+/g, " ").trim()).slice(0, 1000),
+          depth,
+        });
+      if (depth < 20) add(p, hidden ? depth : depth + 1);
+    }
+  };
+  add(root, 0);
+  return out.slice(0, 50);
+}
+export const windowsBelow =
+  (exec: Exec) =>
+  async (root: { pid: number; born: number }): Promise<Below[] | null> => {
+    if (!Number.isSafeInteger(root.pid) || root.pid <= 0)
+      throw Error("Invalid process id");
+    const script =
+      "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" +
+      "$all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate,CommandLine;" +
+      `$ids=@(${root.pid});$rows=@($all|Where-Object{$_.ProcessId -eq ${root.pid}});` +
+      "while($ids.Count){$next=@($all|Where-Object{$ids -contains $_.ParentProcessId -and $rows.ProcessId -notcontains $_.ProcessId});" +
+      "$rows+=$next;$ids=@($next|ForEach-Object{$_.ProcessId})};" +
+      "@($rows|ForEach-Object{@{pid=$_.ProcessId;parent=$_.ParentProcessId;name=$_.Name;command=[string]$_.CommandLine;" +
+      "born=([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()}})|ConvertTo-Json -Compress";
+    const { stdout } = await exec(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      { timeout: 15000 },
+    );
+    const text = String(stdout).trim();
+    const parsed = text ? JSON.parse(text) : [];
+    const rows: Child[] = Array.isArray(parsed) ? parsed : [parsed];
+    // The shell itself must still be the one that was listed.
+    return rows.some((p) => p.pid === root.pid && p.born === root.born)
+      ? processTree(rows, root)
+      : null;
   };

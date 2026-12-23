@@ -36,6 +36,14 @@ export const devinShells = defineRpc({
   }),
 });
 
+const mcpState = z.enum([
+  "connected",
+  "connecting",
+  "failed",
+  "disabled",
+  "unused",
+  "configured",
+]);
 // Rules, skills and MCP servers of a Devin session. Read only.
 export const devinContext = defineRpc({
   name: "devin.context",
@@ -61,15 +69,12 @@ export const devinContext = defineRpc({
     mcp: z.array(
       z.object({
         name: z.string(),
-        state: z.enum([
-          "connected",
-          "connecting",
-          "failed",
-          "disabled",
-          "unused",
-          "configured",
-        ]),
+        state: mcpState,
       }),
+    ),
+    // Those of the servers that are for a database. The address is empty when none is set.
+    databases: z.array(
+      z.object({ name: z.string(), address: z.string(), state: mcpState }),
     ),
   }),
 });
@@ -97,3 +102,9 @@ export const isDevinProvider = (p: string | null | undefined): boolean =>
 export const DAB_PROVIDER_IDS: readonly string[] = ["devin-dab", "devin-dab-review"];
 export const isDabProvider = (p: string | null | undefined): boolean =>
   typeof p === "string" && DAB_PROVIDER_IDS.includes(p);
+
+/**
+ * The provider id to show an icon for. Paseo has Devin's icon under the id "devin" only: a
+ * provider named "devin-acp" gets the generic robot unless a plugin brings an icon for it.
+ */
+export const iconProvider = (p: string): string => (isDevinProvider(p) ? "devin" : p);

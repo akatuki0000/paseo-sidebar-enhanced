@@ -12,6 +12,12 @@ type PaseoApi = ReturnType<typeof getPaseoClient>;
 // only edited) or pointed to in its answer, documents only, newest first, one row per file.
 export type OutputFile = { path: string; seq: number };
 export type RunningSubagent = { id: string; name: string };
+// A tool call that has not finished. Shells and sub-agents have rows of their own.
+export type RunningCall = {
+  kind: "shell" | "read" | "edit" | "search" | "fetch" | "mcp" | "other";
+  label: string;
+  path?: string;
+};
 export type Activity = {
   epoch: string;
   lastSeq: number;
@@ -22,6 +28,8 @@ export type Activity = {
   // twice counts once.
   files: Record<string, FileCall>;
   used: Record<string, { kind: "skill" | "mcp"; name: string }>;
+  // Unfinished calls by call id. A finished call keeps an entry with null.
+  calls: Record<string, RunningCall | null>;
   // Older history exists that was not read.
   truncated: boolean;
 };
@@ -129,6 +137,35 @@ export function usedBy(item: TimelineItem) {
   const mcp = /^Called \S+ from (\S.*)$/.exec(item.name);
   return mcp ? { kind: "mcp" as const, name: mcp[1] } : null;
 }
+export function runningCall(item: TimelineItem): RunningCall | null {
+  if (item.type !== "tool_call" || item.status !== "running") return null;
+  const d = item.detail;
+  const text = (v: string | undefined) =>
+    (v ?? "").replace(/\s+/g, " ").trim().slice(0, 1000) || item.name;
+  const mcp = /^Call(?:ed|ing) (\S+) from (\S.*)$/.exec(item.name);
+  if (mcp) return { kind: "mcp", label: mcp[2] + " · " + mcp[1] };
+  switch (d.type) {
+    case "sub_agent":
+      return null;
+    case "shell":
+      return { kind: "shell", label: text(d.command) };
+    case "read":
+      return { kind: "read", label: fileName(d.filePath), path: d.filePath };
+    case "edit":
+    case "write":
+      return { kind: "edit", label: fileName(d.filePath), path: d.filePath };
+    case "search":
+      return { kind: "search", label: text(d.query) };
+    case "fetch":
+      // Without login and query, which can hold keys.
+      return {
+        kind: "fetch",
+        label: text(d.url.replace(/:\/\/[^/?#]*@/, "://").replace(/[?#].*$/, "")),
+      };
+    default:
+      return { kind: "other", label: item.name };
+  }
+}
 export const changesOf = (a: Activity | undefined) =>
   fileChanges(Object.values(a?.files ?? {}), identity);
 export function usesOf(a: Activity | undefined, kind: "skill" | "mcp") {
@@ -137,7 +174,7 @@ export function usesOf(a: Activity | undefined, kind: "skill" | "mcp") {
     if (u.kind === kind) counts.set(u.name, (counts.get(u.name) ?? 0) + 1);
   return counts;
 }
-type Collected = Pick<Activity, "outputs" | "subagents" | "files" | "used">;
+type Collected = Pick<Activity, "outputs" | "subagents" | "files" | "used" | "calls">;
 export function collect(
   entries: readonly { item: TimelineItem; seq: number }[],
   cwd: string,
@@ -148,9 +185,11 @@ export function collect(
   );
   const subagents = { ...previous?.subagents };
   const calls = { ...previous?.files };
+  const unfinished = { ...previous?.calls };
   const used = { ...previous?.used };
   for (const { item, seq } of [...entries].sort((a, b) => a.seq - b.seq)) {
     if (item.type === "tool_call") {
+      unfinished[item.callId] = runningCall(item);
       const call = fileCall(item, seq, cwd);
       if (call) calls[item.callId] = call;
       const use = usedBy(item);
@@ -183,6 +222,7 @@ export function collect(
     subagents,
     files: calls,
     used,
+    calls: unfinished,
   };
 }
 // Reads the newest history, back to what `previous` already covers.

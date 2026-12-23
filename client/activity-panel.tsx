@@ -5,17 +5,24 @@ import {
   useRpc,
   type PluginSurfaceProps,
 } from "@getpaseo/plugin/client";
-import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import type { RpcOutput } from "@getpaseo/plugin";
-import { devinContext, devinShells } from "../shared/devin.ts";
+import { devinContext, devinShells, iconProvider } from "../shared/devin.ts";
+import {
+  sessionConnections,
+  shellProcesses,
+  type Connections,
+} from "../shared/connections.ts";
 import { fileIcon } from "./file-icons.ts";
 import {
   changesOf,
   fileName,
   readActivity,
+  runningCall,
   runningSubagents,
   usesOf,
   type Activity,
+  type RunningCall,
 } from "./activity.ts";
 import { DIVIDER, resize, sectionHeights } from "./activity-layout.ts";
 
@@ -57,7 +64,14 @@ export type ActivityAgent = {
   // the host instead.
   reportsTasks: boolean;
 };
-type SectionId = "changes" | "tasks" | "outputs" | "rules" | "skills" | "mcp";
+type SectionId =
+  | "changes"
+  | "tasks"
+  | "outputs"
+  | "connections"
+  | "rules"
+  | "skills"
+  | "mcp";
 export type ActivityView = Record<`${SectionId}Open`, boolean> & {
   // Heights the user gave to sections, as shares of the open sections' room.
   shares: Record<string, number>;
@@ -66,6 +80,18 @@ type Context = RpcOutput<typeof devinContext>;
 type McpState = Context["mcp"][number]["state"];
 // Kept like the history, so the sections do not empty when the session is shown again.
 const contexts = new Map<string, Context>();
+const connected = new Map<string, Connections>();
+const calls: Record<RunningCall["kind"], { name: string; icon: string }> = {
+  shell: { name: "コマンド", icon: "SquareTerminal" },
+  read: { name: "読み取り", icon: "Eye" },
+  edit: { name: "編集", icon: "Pencil" },
+  search: { name: "検索", icon: "Search" },
+  fetch: { name: "取得", icon: "Globe" },
+  mcp: { name: "MCP", icon: "Plug" },
+  other: { name: "ツール", icon: "Wrench" },
+};
+// The programs below a shell are read again this often while they are shown.
+const PROCESS_POLL = 10000;
 const mcpWords: Record<McpState, string> = {
   connected: "接続済み",
   connecting: "接続中",
@@ -148,6 +174,7 @@ function Row({
   detail,
   detailColor,
   right,
+  lines = 1,
   size,
   onPress,
   children,
@@ -159,6 +186,7 @@ function Row({
   detail?: string;
   detailColor?: string;
   right?: React.ReactNode;
+  lines?: number;
   size: { base: number; sm: number };
   onPress?: () => void;
   children?: React.ReactNode;
@@ -192,7 +220,7 @@ function Row({
       >
         <View style={{ width: ICON, height: ICON, flexShrink: 0 }}>{icon}</View>
         <Text
-          numberOfLines={1}
+          numberOfLines={lines}
           style={{
             flex: 1,
             minWidth: 0,
@@ -222,7 +250,7 @@ function Row({
   );
 }
 
-// Changes, background tasks, outputs, rules, skills and MCP servers of the open session, as a tab of the right side panel.
+// The session's folder, then changes, running tasks, outputs, connections, rules, skills and MCP servers of the open session, as a tab of the right side panel.
 export function ActivityPanel({
   agent,
   subsessions,
@@ -252,6 +280,8 @@ export function ActivityPanel({
   const [problem, setProblem] = useState("");
   const [workProblem, setWorkProblem] = useState("");
   const [note, setNote] = useState("");
+  // Calls that started or ended since the history was read.
+  const [live, setLive] = useState<Record<string, RunningCall | null>>({});
   const [confirming, setConfirming] = useState("");
   const [stopping, setStopping] = useState("");
 
@@ -297,6 +327,15 @@ export function ActivityPanel({
       const ref = getPaseoClient(host).agents.ref(id);
       releases.push(
         ref.timeline.subscribe(({ event }) => {
+          if (event.type === "timeline" && event.item.type === "tool_call") {
+            const { callId } = event.item;
+            const call = runningCall(event.item);
+            setLive((old) =>
+              JSON.stringify(old[callId]) === JSON.stringify(call)
+                ? old
+                : { ...old, [callId]: call },
+            );
+          }
           if (event.type === "replacement" || event.type === "rewind") {
             // Rows that were already read may be gone.
             cache.delete(cacheKey);
@@ -381,7 +420,8 @@ export function ActivityPanel({
   readContextRef.current = readContext;
   const [context, setContext] = useState(() => contexts.get(cacheKey));
   const [contextProblem, setContextProblem] = useState("");
-  const contextShown = view.rulesOpen || view.skillsOpen || view.mcpOpen;
+  const contextShown =
+    view.rulesOpen || view.skillsOpen || view.mcpOpen || view.connectionsOpen;
   const contextRound = contextShown ? (agent.running ? "running" : "idle") : "";
   useEffect(() => {
     if (!devin || !online || (!contextRound && contexts.has(cacheKey))) return;
@@ -404,11 +444,96 @@ export function ActivityPanel({
   }, [devin, online, id, cacheKey, contextRound]);
   const [openSkill, setOpenSkill] = useState("");
 
+  // Accounts and addresses: read when the section is shown, and again after each turn.
+  const readLinks = useRpc(sessionConnections);
+  const readLinksRef = useRef(readLinks);
+  readLinksRef.current = readLinks;
+  const [links, setLinks] = useState(() => connected.get(cacheKey));
+  const [linksProblem, setLinksProblem] = useState("");
+  const linksRound = view.connectionsOpen
+    ? agent.running
+      ? "running"
+      : "idle"
+    : "";
+  useEffect(() => {
+    if (!online || !linksRound) return;
+    let current = true;
+    readLinksRef.current({ agent: id }).then(
+      (next) => {
+        connected.delete(cacheKey);
+        connected.set(cacheKey, next);
+        if (connected.size > 30) connected.delete(connected.keys().next().value!);
+        if (!current) return;
+        setLinks(next);
+        setLinksProblem("");
+      },
+      (e: unknown) =>
+        current && setLinksProblem(message(e, "接続情報を取得できません")),
+    );
+    return () => {
+      current = false;
+    };
+  }, [online, id, cacheKey, linksRound]);
+
+  // The programs below the shell whose row is open.
+  const readProcesses = useRpc(shellProcesses);
+  const readProcessesRef = useRef(readProcesses);
+  readProcessesRef.current = readProcesses;
+  const [openShell, setOpenShell] = useState("");
+  const [below, setBelow] = useState<RpcOutput<typeof shellProcesses> | null>(null);
+  const shellShown = shells.some((s) => s.id === openShell) ? openShell : "";
+  useEffect(() => {
+    setBelow(null);
+    if (!shellShown || !online) return;
+    let current = true,
+      timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      const next = await readProcessesRef
+        .current({ agent: id, shell: shellShown })
+        .catch(() => ({ available: false, processes: [] }));
+      if (!current) return;
+      setBelow(next);
+      timer = setTimeout(() => void poll(), PROCESS_POLL);
+    };
+    void poll();
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [shellShown, online, id]);
+
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  async function copyFolder() {
+    try {
+      await copyText(cwd);
+      setCopied(true);
+    } catch {
+      setNote("フォルダのパスをコピーできません");
+    }
+  }
+
   // A sub-agent call left open by a stopped turn is not running any more.
   const helpers = agent.running ? runningSubagents(activity) : [];
   const outputs = activity?.outputs ?? [];
+  // A call left open by a stopped turn is not running either. A command of a Devin session is
+  // listed as its shell where the host can tell.
+  const shellsListed = (devin && shellsKnown) || work.length > 0;
+  const active = agent.running
+    ? Object.entries({ ...activity?.calls, ...live }).flatMap(([callId, call]) =>
+        call && !(call.kind === "shell" && shellsListed) ? [{ callId, ...call }] : [],
+      )
+    : [];
   const tasks =
-    work.length + shells.length + subsessions.length + helpers.length;
+    work.length +
+    shells.length +
+    subsessions.length +
+    helpers.length +
+    active.length;
   const since = (start: string) => {
     const time = new Date(start);
     return Number.isNaN(time.getTime())
@@ -571,6 +696,21 @@ export function ActivityPanel({
               detail="サブエージェント"
             />
           ))}
+          {active.map((call) => {
+            const { path } = call;
+            return (
+              <Row
+                key={"call-" + call.callId}
+                colors={c}
+                size={size}
+                icon={taskIcon(calls[call.kind].icon)}
+                label={call.label}
+                detail={calls[call.kind].name}
+                accessibilityLabel={"実行中 " + calls[call.kind].name + " " + call.label}
+                onPress={path ? () => openFile(path) : undefined}
+              />
+            );
+          })}
           {work.map((item) => {
             const name = item.description || item.command || item.id;
             return (
@@ -608,14 +748,44 @@ export function ActivityPanel({
             );
           })}
           {shells.map((item) => (
-            <Row
-              key={"shell-" + item.id}
-              colors={c}
-              size={size}
-              icon={taskIcon("SquareTerminal")}
-              label={item.command || "コマンド"}
-              detail={"シェル" + since(item.startedAt)}
-            />
+            <React.Fragment key={"shell-" + item.id}>
+              <Row
+                colors={c}
+                size={size}
+                icon={taskIcon("SquareTerminal")}
+                label={item.command || "コマンド"}
+                detail={"シェル" + since(item.startedAt)}
+                accessibilityLabel={"シェルの詳細を切替 " + (item.command || "コマンド")}
+                onPress={() => setOpenShell(openShell === item.id ? "" : item.id)}
+              />
+              {openShell === item.id ? (
+                <>
+                  {words(item.command || "コマンドの内容は不明です")}
+                  {!below
+                    ? words("プロセスを確認中…")
+                    : !below.available
+                      ? words("プロセスを確認できません")
+                      : below.processes.length
+                        ? below.processes.map((p) => (
+                            <Text
+                              key={p.pid}
+                              style={{
+                                ...muted,
+                                paddingLeft: EDGE + ICON + 12 * (Math.min(p.depth, 6) + 1),
+                                paddingRight: EDGE,
+                                paddingVertical: 2,
+                              }}
+                            >
+                              <Text style={{ color: c.foreground }}>
+                                {p.name + " (" + p.pid + ")"}
+                              </Text>
+                              {"  " + p.command}
+                            </Text>
+                          ))
+                        : words("この中で動いている別のプログラムはありません")}
+                </>
+              ) : null}
+            </React.Fragment>
           ))}
           {!tasks && words("なし")}
           {devin
@@ -656,6 +826,103 @@ export function ActivityPanel({
           {activity?.truncated && words("直近の履歴のみを対象にしています")}
         </>
       ),
+    },
+    {
+      id: "connections",
+      title: "接続",
+      summary: links?.github.accounts.find((a) => a.active && a.valid)?.name ?? "",
+      rows: () => {
+        const link = (
+          key: string,
+          icon: string,
+          label: string,
+          detail: string,
+          state?: "good" | "bad",
+        ) => (
+          <Row
+            key={key}
+            colors={c}
+            size={size}
+            icon={
+              <Icon
+                name={icon}
+                size={ICON}
+                color={
+                  state === "good"
+                    ? c.statusSuccess
+                    : state === "bad"
+                      ? c.statusDanger
+                      : c.foregroundMuted
+                }
+              />
+            }
+            label={label}
+            lines={3}
+            detail={detail}
+            detailColor={state === "bad" ? c.statusDanger : undefined}
+            accessibilityLabel={"接続 " + label + " " + detail}
+          />
+        );
+        return (
+          <>
+            {links ? (
+              <>
+                {links.github.accounts.map((a) =>
+                  link(
+                    "gh-" + a.host + a.name,
+                    "User",
+                    a.name + (a.host === "github.com" ? "" : "（" + a.host + "）"),
+                    "gh CLI · " +
+                      (!a.valid
+                        ? "ログイン無効"
+                        : a.active
+                          ? "ログイン中"
+                          : "ログイン済み（未使用）"),
+                    a.valid ? (a.active ? "good" : undefined) : "bad",
+                  ),
+                )}
+                {!links.github.accounts.length &&
+                  link(
+                    "gh",
+                    "User",
+                    "GitHub アカウント",
+                    "gh CLI · " + (links.github.state === "none" ? "未ログイン" : "不明"),
+                  )}
+                {links.git.remotes.map((r) =>
+                  link("git-" + r.name, "GitBranch", r.address, "Git · " + r.name),
+                )}
+                {link(
+                  "branch",
+                  "GitBranch",
+                  links.git.state === "ok"
+                    ? links.git.branch || "ブランチなし（detached）"
+                    : "Git リポジトリ",
+                  links.git.state === "ok"
+                    ? "ブランチ"
+                    : links.git.state === "none"
+                      ? "なし"
+                      : "不明",
+                )}
+              </>
+            ) : null}
+            {context?.databases.map((d) =>
+              link(
+                "db-" + d.name,
+                "Database",
+                d.name + " · " + (d.address || "接続先は不明"),
+                "DB（MCP）· " + mcpWords[d.state],
+                d.state === "connected" ? "good" : d.state === "failed" ? "bad" : undefined,
+              ),
+            )}
+            {linksProblem
+              ? words(linksProblem)
+              : !links && words(online ? "読み込み中…" : "なし")}
+            {devin && context && !context.databases.length
+              ? words("DB 用の MCP は設定されていません")
+              : null}
+          </>
+        );
+      },
     },
   ];
   if (devin)
@@ -800,6 +1067,29 @@ export function ActivityPanel({
   const moved = useRef<Record<string, number> | null>(null);
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={"実行フォルダをコピー " + (cwd || "不明")}
+        disabled={!cwd}
+        onPress={() => void copyFolder()}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: GAP,
+          paddingHorizontal: EDGE,
+          paddingTop: HEADER_PAD,
+          flexShrink: 0,
+        }}
+      >
+        <Icon name="Folder" size={ICON} color={c.accent} />
+        <Text
+          numberOfLines={3}
+          style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: size.sm }}
+        >
+          {cwd || "実行フォルダは不明です"}
+        </Text>
+        {copied ? <Text style={muted}>コピーしました</Text> : null}
+      </Pressable>
       <View
         style={{
           flexDirection: "row",
@@ -811,7 +1101,7 @@ export function ActivityPanel({
         }}
       >
         <ProviderIcon
-          provider={agent.provider}
+          provider={iconProvider(agent.provider)}
           hostId={host}
           size={ICON}
           color={c.foregroundMuted}

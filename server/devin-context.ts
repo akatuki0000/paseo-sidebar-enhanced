@@ -1,9 +1,11 @@
 import type { DevinLog } from "./devin-shells.ts";
+import { plainAddress } from "./redact.ts";
 
 // What a Devin session works with: the rules and skills Devin finds for its folder, the configured
 // MCP servers, and how each server's connection went in the running session. Read from Devin's own
 // `list` commands and log; nothing is changed. Commands, addresses and environments of MCP servers
-// can hold secrets, so only their names leave this file.
+// can hold secrets, so only their names leave this file, and for a database server its address
+// without login, options and web path.
 export type Rule = { name: string; source: string; when: string; path: string };
 export type Skill = { name: string; sources: string[]; description: string };
 export type McpState =
@@ -59,6 +61,36 @@ export function parseMcpList(text: string) {
       const m = /^ {2}[^\sA-Za-z0-9] (\S.*?)(\s+\(disabled\))?\s*$/.exec(line);
       return m ? [{ name: m[1], disabled: !!m[2] }] : [];
     });
+}
+// Servers for a database, told by their name or command, with the address they are set to use.
+const DB =
+  /postgres|mysql|maria-?db|sqlite|mongo|redis|mssql|sql-?server|oracle|supabase|duckdb|snowflake|bigquery|clickhouse|neo4j|dbhub|database/i;
+export function parseDatabases(text: string) {
+  const out: { name: string; address: string }[] = [];
+  let entry: { name: string; url: string; command: string } | null = null;
+  const done = () => {
+    if (!entry || !DB.test(entry.name + " " + entry.url + " " + entry.command)) return;
+    // Of a command only a connection address is used, never its other arguments.
+    const found =
+      entry.url ||
+      (/[a-z][a-z0-9+.-]*:\/\/[^\s"']+/gi.exec(entry.command)?.[0] ?? "");
+    out.push({
+      name: entry.name,
+      address: plainAddress(found).replace(/^(https?:\/\/[^/]+).*$/i, "$1"),
+    });
+  };
+  for (const line of plain(text).split("\n")) {
+    const head = /^ {2}[^\sA-Za-z0-9] (\S.*?)(\s+\(disabled\))?\s*$/.exec(line);
+    if (head) {
+      done();
+      entry = { name: head[1], url: "", command: "" };
+      continue;
+    }
+    const field = /^\s+(URL|Command):\s*(.*)$/.exec(line);
+    if (entry && field) entry[field[1] === "URL" ? "url" : "command"] = field[2].trim();
+  }
+  done();
+  return out;
 }
 // The last thing the log says about each server's connection.
 export function parseMcpLog(text: string) {
@@ -122,10 +154,15 @@ export function createContextReader(deps: Deps) {
         .then(async (log) => (log ? parseMcpLog(await deps.text(log)) : null))
         .catch(() => undefined),
     ]);
+    const servers = mergeMcp(parseMcpList(mcp), states ?? null);
     return {
       rules: parseRules(rules),
       skills: parseSkills(skills),
-      mcp: mergeMcp(parseMcpList(mcp), states ?? null),
+      mcp: servers,
+      databases: parseDatabases(mcp).map((d) => ({
+        ...d,
+        state: servers.find((s) => s.name === d.name)?.state ?? ("configured" as const),
+      })),
       // Null: it could not be found out.
       open: states === undefined ? null : states !== null,
     };

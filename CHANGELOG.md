@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-alpha.43
+
+- Activity tab: the session's folder is always shown at the top; press it to copy the path.
+- Activity tab: the running tasks include the tool calls that have not finished (read, edit, search, fetch, MCP). Press a shell of a Devin session for its whole command and the programs running inside it (Windows).
+- Activity tab: new section "接続": the accounts the `gh` CLI is logged in to, the folder's Git remotes and branch, and the MCP servers that are for a database, with their address and state. Tokens, passwords and the options of addresses are left out. A database a program connects to by itself cannot be seen.
+- Logins in the usual spellings (`--token x`, `PASSWORD=x`, `user:password@`) are hidden in the shell commands shown.
+- Fix: sessions of `devin-acp` and Devin ACP Bridge showed the generic robot. Paseo has Devin's icon under the id `devin` only; the sidebar and the activity tab now ask for that one.
+
 ## 0.1.0-alpha.42
 
 - What is left of the Devin quota is shown at the top of the sidebar ("Devin 残量 日 88% 週 94%"). It is read again after each turn of a Devin session (`devin-acp` and Devin ACP Bridge), while the sidebar is open; press it to read it now.

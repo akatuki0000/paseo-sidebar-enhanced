@@ -82,7 +82,7 @@ export function renderMock(f) {
     "./shared/children.ts": {},
     "./shared/quota.ts": {},
     "./shared/native-fork.ts": {},
-    "./shared/devin.ts": { isDevinProvider: () => false, isDabProvider: (p) => ["devin-dab", "devin-dab-review"].includes(p) },
+    "./shared/devin.ts": { iconProvider: (p) => p, isDevinProvider: () => false, isDabProvider: (p) => ["devin-dab", "devin-dab-review"].includes(p) },
     "./client/history.ts": {},
     "./shared/lifecycle.ts": {},
     "./client/tabs.ts": {},

@@ -40,6 +40,8 @@ import { readDevinKey } from "./server/devin-quota.ts";
 import { createUsageFeed, quotaOf } from "./server/devin-feed.ts";
 import { quotaChanged, refreshQuota } from "./shared/quota.ts";
 import { createContextReader } from "./server/devin-context.ts";
+import { createConnectionReader } from "./server/connections.ts";
+import { sessionConnections, shellProcesses } from "./shared/connections.ts";
 import {
   createShellReader,
   devinLogDirs,
@@ -47,6 +49,7 @@ import {
   isAlive,
   isLogOwner,
   readLog,
+  windowsBelow,
   windowsFamily,
   type DevinLog,
 } from "./server/devin-shells.ts";
@@ -133,6 +136,22 @@ export default function contribute(server: PluginServerContext) {
       devinSessions.set(agent, session);
     }
     return { available: true, shells: await readShells(session) };
+  });
+  const below = windowsBelow(execCommand);
+  server.handle(shellProcesses, async ({ agent, shell }) => {
+    // Only a shell that was listed for this session; no process id is taken from outside.
+    const session = devinSessions.get(agent);
+    const root = session && readShells.process(session, shell);
+    const processes = root ? await below(root) : null;
+    return { available: !!processes, processes: processes ?? [] };
+  });
+  const readConnections = createConnectionReader((command, args, cwd) =>
+    execCommand(command, args, { cwd, timeout: 15000 }),
+  );
+  server.handle(sessionConnections, async ({ agent }, { paseo }) => {
+    const a = (await paseo.agents.ref(agent).refresh())?.agent;
+    if (!a?.cwd) throw Error("セッションのフォルダを確認できません");
+    return readConnections(a.cwd);
   });
   const subscribers = new Set<
     (event: {
@@ -226,9 +245,12 @@ export default function contribute(server: PluginServerContext) {
   const usageFeed = createUsageFeed(() => readDevinUsage());
   server.handle(quotaChanged, (_input, { push }) => usageFeed.subscribe(push));
   server.handle(refreshQuota, async () => quotaOf(await usageFeed.read()));
-  const removeTurnHook = server.addHook("agent.turn.after", async ({ agent }) => {
-    if (isDevinProvider(agent.provider)) usageFeed.turnEnded();
-  });
+  const removeTurnHook = server.addHook(
+    "agent.turn.after",
+    async ({ agent }) => {
+      if (isDevinProvider(agent.provider)) usageFeed.turnEnded();
+    },
+  );
   server.registerUsageSource({
     id: "devin-desktop",
     label: "Devin",

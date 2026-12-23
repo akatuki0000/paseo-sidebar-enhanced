@@ -35,11 +35,10 @@ import {
   summarizeParent,
 } from "./shared/devin.ts";
 import { readDevinAnnotations } from "./server/devin-state.ts";
-import {
-  readCachedDevinUsage,
-  currentDevinUsage,
-} from "./server/devin-usage.ts";
+import { readCachedDevinUsage, readDevinUsage } from "./server/devin-usage.ts";
 import { readDevinKey } from "./server/devin-quota.ts";
+import { createUsageFeed, quotaOf } from "./server/devin-feed.ts";
+import { quotaChanged, refreshQuota } from "./shared/quota.ts";
 import { createContextReader } from "./server/devin-context.ts";
 import {
   createShellReader,
@@ -222,7 +221,14 @@ export default function contribute(server: PluginServerContext) {
       expires: number;
     }
   >();
-  // Devin's quota in Paseo's usage summary, from Devin Desktop's cached plan info.
+  // Devin's quota, for Paseo's usage summary and for the sidebar. Paseo lists usage again only
+  // every few minutes and takes no pushed value from a plugin; the sidebar follows each turn.
+  const usageFeed = createUsageFeed(() => readDevinUsage());
+  server.handle(quotaChanged, (_input, { push }) => usageFeed.subscribe(push));
+  server.handle(refreshQuota, async () => quotaOf(await usageFeed.read()));
+  const removeTurnHook = server.addHook("agent.turn.after", async ({ agent }) => {
+    if (isDevinProvider(agent.provider)) usageFeed.turnEnded();
+  });
   server.registerUsageSource({
     id: "devin-desktop",
     label: "Devin",
@@ -244,7 +250,7 @@ export default function contribute(server: PluginServerContext) {
         : [];
     },
     async fetch() {
-      return currentDevinUsage();
+      return usageFeed.read();
     },
   });
   server.handle(devinAnnotations, async (input, { paseo }) => {
@@ -521,6 +527,8 @@ export default function contribute(server: PluginServerContext) {
     pending.clear();
     forkPlans.clear();
     subscribers.clear();
+    usageFeed.close();
+    void removeTurnHook();
     void removeHook();
   };
 }

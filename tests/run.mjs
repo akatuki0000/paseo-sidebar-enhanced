@@ -796,3 +796,84 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   assert.equal(fails, 2);
   console.log("PASS devin usage request interval");
 }
+{
+  // The sidebar's Devin quota follows the end of each turn, within the minimum interval.
+  const { createUsageFeed, quotaOf, SETTLE_MS } = await import("../server/devin-feed.ts");
+  const { MIN_INTERVAL_MS } = await import("../server/devin-usage.ts");
+  const { quotaText } = await import("../shared/quota.ts");
+  let clock = 0, reads = 0, left = 90, timer = null;
+  const timers = {
+    now: () => clock,
+    set: (run, ms) => (timer = { run, at: clock + ms }),
+    clear: () => (timer = null),
+  };
+  const settle = () => new Promise((ok) => setImmediate(ok));
+  const pass = async (ms) => {
+    const end = clock + ms;
+    while (timer && timer.at <= end) {
+      const t = timer;
+      timer = null;
+      clock = t.at;
+      t.run();
+      await settle();
+    }
+    clock = end;
+    await settle();
+  };
+  const available = (n) => ({ status: "available", windows: [{ id: "daily", label: "Daily", remainingPct: n }] });
+  const feed = createUsageFeed(async () => (reads++, available(left)), timers);
+  // No sidebar open: a turn asks nothing.
+  feed.turnEnded();
+  await pass(60000);
+  assert.equal(reads, 0);
+  const seen = [];
+  const off = feed.subscribe((q) => seen.push(quotaText(q)));
+  await settle();
+  assert.equal(reads, 1);
+  assert.equal(seen.at(-1), "日 90%");
+  // Well after the last read: one read once the turn has settled.
+  await pass(60000);
+  left = 80;
+  feed.turnEnded();
+  await pass(SETTLE_MS - 1);
+  assert.equal(reads, 1);
+  await pass(1);
+  assert.equal(reads, 2);
+  assert.equal(seen.at(-1), "日 80%");
+  // Turns within the interval: a single read, when the interval is over.
+  left = 70;
+  for (let i = 0; i < 5; i++) {
+    feed.turnEnded();
+    await pass(1000);
+  }
+  await pass(MIN_INTERVAL_MS - 5001);
+  assert.equal(reads, 2);
+  await pass(1);
+  assert.equal(reads, 3);
+  assert.equal(seen.at(-1), "日 70%");
+  await pass(120000);
+  assert.equal(reads, 3, "nothing is asked without a turn");
+  // A turn that ends just before the due read is read after it has settled.
+  feed.turnEnded();
+  await pass(SETTLE_MS - 1000);
+  feed.turnEnded();
+  await pass(SETTLE_MS - 1);
+  assert.equal(reads, 3);
+  await pass(1);
+  assert.equal(reads, 4);
+  // Closed sidebar, closed plugin.
+  off();
+  feed.turnEnded();
+  await pass(120000);
+  assert.equal(reads, 4);
+  feed.subscribe(() => {});
+  await settle();
+  feed.turnEnded();
+  feed.close();
+  assert.equal(timer, null);
+  // Saved values and failures say so.
+  const old = quotaOf({ ...available(55), details: [{ id: "stale", label: "x", value: "理由" }] });
+  assert.deepEqual([old.live, old.reason], [false, "理由"]);
+  assert.deepEqual(quotaOf({ status: "error", error: "e" }), { live: false, reason: "e", windows: [] });
+  console.log("PASS devin quota follows the end of a turn");
+}

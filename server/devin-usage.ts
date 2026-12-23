@@ -188,8 +188,3 @@ export function limitInterval<T>(
     return result;
   };
 }
-
-export const currentDevinUsage = limitInterval(
-  () => readDevinUsage(),
-  MIN_INTERVAL_MS,
-);

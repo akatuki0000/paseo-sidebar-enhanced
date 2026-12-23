@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.42
+
+- What is left of the Devin quota is shown at the top of the sidebar ("Devin 残量 日 88% 週 94%"). It is read again after each turn of a Devin session (`devin-acp` and Devin ACP Bridge), while the sidebar is open; press it to read it now.
+- The 30-second minimum is shared with Paseo's usage list. Turns that end within it are followed by one read when it is over.
+- Paseo's own usage list still changes every few minutes: Paseo offers plugins no way to push a value into it, so the two can differ for a while.
+
 ## 0.1.0-alpha.41
 
 - Fix: the Devin usage stayed at an old value until Devin Desktop was started, and Refresh did not change it. Only Devin Desktop's saved copy was read, which changes only while Desktop runs. The current quota is now asked from Devin's own server (`GetUserStatus`, the request the `devin` CLI makes at every start).

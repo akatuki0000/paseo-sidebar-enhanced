@@ -9,6 +9,12 @@ import {
 import { protection, protectionHost } from "./shared/protection.ts";
 import { childCreated } from "./shared/children.ts";
 import {
+  quotaChanged,
+  quotaText,
+  refreshQuota,
+  type Quota,
+} from "./shared/quota.ts";
+import {
   readConversation,
   exportText,
   downloadText,
@@ -489,6 +495,24 @@ function Sidebar({
   );
   // Devin Desktop's own folders and fork parents, read once per change of the session set.
   const loadDevin = useRpc(devinAnnotations);
+  // What is left of the Devin quota; the server sends it again after each Devin turn.
+  const [quota, setQuota] = useState<Quota | null>(null);
+  const [quotaBusy, setQuotaBusy] = useState(false);
+  const readQuota = useRpc(refreshQuota);
+  useSubscription(quotaChanged, {}, setQuota);
+  async function reloadQuota() {
+    if (quotaBusy) return;
+    setQuotaBusy(true);
+    try {
+      const next = await readQuota({});
+      setQuota(next);
+      if (!next.live) report("Devin 残量: " + (next.reason ?? "取得できません"));
+    } catch {
+      report("Devin 残量を取得できませんでした");
+    } finally {
+      setQuotaBusy(false);
+    }
+  }
   type DevinState = {
     available: boolean;
     reason?: string;
@@ -2314,6 +2338,43 @@ function Sidebar({
         )}
         {button("Aa", () => save({ large: !s.large }), s.large, "文字と行高")}
       </View>
+      {!!quota?.windows.length && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            "Devin 残量 " + quotaText(quota) + (quota.live ? "" : " 保存値")
+          }
+          onPress={() => void reloadQuota()}
+          style={{ ...line, paddingHorizontal: 2, paddingVertical: 3 }}
+        >
+          <Text style={{ ...hint, fontWeight: "700", marginRight: 6 }}>
+            Devin 残量
+          </Text>
+          {quota.windows.map((w) => (
+            <Text
+              key={w.id}
+              style={{
+                fontSize: ink.small,
+                fontWeight: "700",
+                marginRight: 8,
+                color: controls.stateText(
+                  w.remaining <= 10
+                    ? c.statusDanger
+                    : w.remaining <= 25
+                      ? c.statusWarning
+                      : c.foreground,
+                  c.surface0,
+                ),
+              }}
+            >
+              {quotaText({ live: true, windows: [w] })}
+            </Text>
+          ))}
+          {(quotaBusy || !quota.live) && (
+            <Text style={hint}>{quotaBusy ? "更新中…" : "保存値"}</Text>
+          )}
+        </Pressable>
+      )}
       {caption("状態フィルタ")}
       <View style={{ ...line, flexWrap: "wrap" }}>
         {[

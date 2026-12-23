@@ -71,6 +71,7 @@ import {
   type PluginWorkspaceLayout,
   type PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
+import { cycle, family, toggleOne, type Selection } from "./client/selection.ts";
 import { tree, key, flatten, type Row } from "./client/tree.ts";
 import {
   devinAnnotations,
@@ -624,6 +625,23 @@ function Sidebar({
       : []
     ).map((r) => [r.id, r.reasons.join(" / ")]),
   );
+  // Parents left checked alone by their last click; see cycle().
+  const alone = React.useRef<string[]>([]);
+  const change = (step: (row: Row, now: Selection) => Selection, row: Row) => {
+    const next = step(row, {
+      selected,
+      alone: alone.current.filter((k) => selected.includes(k)),
+    });
+    alone.current = next.alone;
+    select(next.selected);
+  };
+  // Checks a row and those under it. Folded ones are opened, so every checked row is in sight.
+  const check = (row: Row) => {
+    change(cycle, row);
+    const under = new Set(family(row));
+    if (!search && !filter && s.closed.some((k) => under.has(k)))
+      save({ closed: s.closed.filter((k) => !under.has(k)) });
+  };
   const line = { flexDirection: "row", alignItems: "center" } as const;
   // Design tokens (alpha.8): one place for type scale, spacing and surfaces.
   const ink = {
@@ -1146,7 +1164,9 @@ function Sidebar({
     setBatchOutput([]);
     try {
       const plans = [];
-      for (const id of selected) {
+      // Children before their parents: ending a parent first could change a child under review.
+      const depth = (id: string) => rows.get(id)?.depth ?? 0;
+      for (const id of [...selected].sort((a, b) => depth(b) - depth(a))) {
         const r = rows.get(id);
         if (!r || !visible.has(id))
           throw Error("表示外の選択を解除してください");
@@ -2065,7 +2085,7 @@ function Sidebar({
             accessibilityRole="checkbox"
             accessibilityLabel={"選択 " + r.name}
             accessibilityState={{ checked: selected.includes(r.key) }}
-            onPress={() => select(toggle(selected, r.key))}
+            onPress={() => check(r)}
             style={checkbox}
           >
             <Text style={label}>{selected.includes(r.key) ? "☑" : "□"}</Text>
@@ -2099,7 +2119,7 @@ function Sidebar({
                         .map((x) => x.key),
                     ]),
                   ]);
-              } else select(toggle(selected, r.key));
+              } else change(toggleOne, r);
               choiceAnchor.current = r.key;
               return;
             }

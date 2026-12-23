@@ -3,6 +3,7 @@ import React from "react";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import * as tree from "../client/tree.ts";
+import * as selection from "../client/selection.ts";
 import * as adapter from "../client/adapter.ts";
 import * as policy from "../client/policy.ts";
 import { z } from "zod";
@@ -87,6 +88,7 @@ export function renderMock(f) {
     "./client/activity-panel.tsx": { ActivityPanel: () => null },
     "./client/operations.ts": {},
     "./client/tree.ts": tree,
+    "./client/selection.ts": selection,
     "./client/adapter.ts": adapter,
     "./client/policy.ts": policy,
   };

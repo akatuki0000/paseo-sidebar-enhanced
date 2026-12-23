@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.39
+
+- The checkbox of a session with sessions under it goes through three steps: everything under it, the session only, nothing. After a change below it, the next click checks everything again. Folded sessions open when they are checked this way; sessions left out by the search or the state filter are not checked.
+- Bulk archive and delete handle children before their parents.
+
 ## 0.1.0-alpha.38
 
 - The activity tab lists the shell commands a Devin session is running, in the foreground or the background. Devin does not report them to Paseo, so the host reads them from Devin's own log and processes, without changing anything. Each command has its own process, and a command is listed only while that process exists, so an ended one leaves the list within a few seconds. Windows only. Devin has no way to stop them from here.

@@ -1,4 +1,4 @@
-import { copyText } from "@getpaseo/plugin/client/ui";
+import { copyText, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import {
   prepareNativeFork,
   previewNativeFork,
@@ -69,6 +69,7 @@ import {
 import { tree, key, flatten, type Row } from "./client/tree.ts";
 import {
   devinAnnotations,
+  isDabProvider,
   isDevinProvider,
   summarizeParent,
 } from "./shared/devin.ts";
@@ -433,6 +434,28 @@ function Sidebar({
   const activeTabs = useWorkspaceLayout(
     active.workspace?.hostId === protectionHostId ? active.workspace.id : "",
     (state) => state.tabs,
+  );
+  // Sessions whose tab is shown in a pane of the active workspace's window right now.
+  const shownTabs = useWorkspaceLayout(
+    active.workspace?.hostId === protectionHostId ? active.workspace.id : "",
+    (state) =>
+      state.tabs
+        .filter(
+          (t) =>
+            t.panelId === "paseo/agent" &&
+            state.panes.some((p) => p.activeTabId === t.id),
+        )
+        .map((t) => String(t.params.agentId))
+        .join("\n"),
+  );
+  const shownKeys = useMemo(
+    () =>
+      new Set(
+        active.workspace && shownTabs
+          ? shownTabs.split("\n").map((id) => key(active.workspace!.hostId, id))
+          : [],
+      ),
+    [shownTabs, active.workspace],
   );
   const tabOrder = useMemo(
     () =>
@@ -1927,6 +1950,25 @@ function Sidebar({
           (x) => tally[x],
         ) || (total ? "IDLE" : "")
       : "";
+    // Provider mark before a session name: Paseo's icon for the provider. The Devin ACP Bridge
+    // providers show Devin's icon with a "D" so they can be told apart from Paseo's Devin ACP.
+    const providerMark = (provider?: string) => {
+      if (!provider) return null;
+      const dab = isDabProvider(provider);
+      return (
+        <View
+          accessibilityLabel={"プロバイダ " + provider}
+          style={{ ...line, marginRight: 4 }}
+        >
+          <ProviderIcon provider={dab ? "devin-acp" : provider} size={ink.body} />
+          {dab ? (
+            <Text style={{ ...label, fontSize: ink.small, fontWeight: "700", marginLeft: 2 }}>
+              D
+            </Text>
+          ) : null}
+        </View>
+      );
+    };
     const subDot = (st: string) => (
       <View
         accessibilityLabel={"サブエージェント状態 " + st}
@@ -1955,15 +1997,22 @@ function Sidebar({
           marginVertical: 1,
           paddingLeft: Math.min(60, r.depth * s.indent) + 3,
           borderLeftWidth: 3,
-          borderLeftColor: r.key === current || isFolder ? c.accent : "transparent",
+          borderLeftColor:
+            r.key === current || isFolder
+              ? c.accent
+              : shownKeys.has(r.key)
+                ? c.foregroundMuted
+                : "transparent",
           borderRadius: 6,
           backgroundColor: isFolder
             ? controls.folder
             : r.key === current
               ? c.surface2
-              : a
-                ? "transparent"
-                : c.surface1,
+              : shownKeys.has(r.key)
+                ? c.surface1
+                : a
+                  ? "transparent"
+                  : c.surface1,
         }}
       >
         {r.children.length ? (
@@ -2031,10 +2080,13 @@ function Sidebar({
               );
           }}
         >
+          <View style={{ ...line, flexShrink: 1 }}>
+          {a ? providerMark(a.provider) : null}
           <Text
             numberOfLines={1}
             style={{
               ...label,
+              flexShrink: 1,
               fontWeight: a ? "400" : "700",
               fontSize: a ? ink.body : ink.title,
               opacity: a && !r.match ? 0.6 : 1,
@@ -2052,6 +2104,7 @@ function Sidebar({
               : ""}
             {r.name}
           </Text>
+          </View>
           {s.badges && a && (
             <Text
               numberOfLines={1}

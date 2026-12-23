@@ -42,3 +42,7 @@ export const DEVIN_PROVIDER_IDS: readonly string[] = [
 ];
 export const isDevinProvider = (p: string | null | undefined): boolean =>
   typeof p === "string" && DEVIN_PROVIDER_IDS.includes(p);
+// The Devin ACP Bridge providers only (not Paseo's built-in Devin ACP provider).
+export const DAB_PROVIDER_IDS: readonly string[] = ["devin-dab", "devin-dab-review"];
+export const isDabProvider = (p: string | null | undefined): boolean =>
+  typeof p === "string" && DAB_PROVIDER_IDS.includes(p);

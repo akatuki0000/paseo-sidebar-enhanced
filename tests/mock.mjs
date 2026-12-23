@@ -49,7 +49,7 @@ export function renderMock(f) {
       { serverId: "home-demo", status: online ? "online" : "offline" },
     ],
     useSubscription: () => ({ status: "live" }),
-    useWorkspaceLayout: () => [],
+    useWorkspaceLayout: (_id, select) => (select ? select({ tabs: [], panes: [] }) : []),
     useRpc: () => async () => {},
     useSettings: (d) => ({ status: "ready", values: d.schema.parse({}) }),
   };
@@ -71,7 +71,7 @@ export function renderMock(f) {
     ),
     "@getpaseo/plugin": { defineSettings: (x) => x },
     "@getpaseo/plugin/client": sdk,
-    "@getpaseo/plugin/client/ui": { copyText: async () => {} },
+    "@getpaseo/plugin/client/ui": { copyText: async () => {}, ProviderIcon: () => null },
     zod: { z },
     "./shared/protection.ts": {
       protection: {
@@ -80,7 +80,7 @@ export function renderMock(f) {
     },
     "./shared/children.ts": {},
     "./shared/native-fork.ts": {},
-    "./shared/devin.ts": {},
+    "./shared/devin.ts": { isDabProvider: (p) => ["devin-dab", "devin-dab-review"].includes(p) },
     "./client/history.ts": {},
     "./shared/lifecycle.ts": {},
     "./client/tabs.ts": {},

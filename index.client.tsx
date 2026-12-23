@@ -1960,10 +1960,21 @@ function Sidebar({
           accessibilityLabel={"プロバイダ " + provider}
           style={{ ...line, marginRight: 4 }}
         >
-          <ProviderIcon provider={dab ? "devin-acp" : provider} size={ink.body} />
+          <ProviderIcon
+            provider={dab ? "devin-acp" : provider}
+            size={s.large ? 20 : 17}
+            color={c.foreground}
+          />
           {dab ? (
-            <Text style={{ ...label, fontSize: ink.small, fontWeight: "700", marginLeft: 2 }}>
-              D
+            <Text
+              style={{
+                color: c.foreground,
+                fontSize: ink.body * 0.5,
+                fontWeight: "700",
+                marginLeft: 2,
+              }}
+            >
+              [D]
             </Text>
           ) : null}
         </View>

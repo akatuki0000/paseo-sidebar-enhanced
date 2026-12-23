@@ -1,5 +1,5 @@
 import type { DevinLog } from "./devin-shells.ts";
-import { plainAddress } from "./redact.ts";
+import { plainAddress } from "../shared/redact.ts";
 
 // What a Devin session works with: the rules and skills Devin finds for its folder, the configured
 // MCP servers, and how each server's connection went in the running session. Read from Devin's own

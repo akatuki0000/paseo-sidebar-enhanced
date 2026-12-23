@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.44
+
+- Fix: after a Devin session was closed and opened again, its shell commands could stay missing when Windows had given the old Devin's process id to another program. The session's log is now looked up again every 30 seconds.
+- Fix: a command a Devin session is running was not listed at all when its shell could not be found. It is now listed as a running call at once, and as its shell as soon as that is found. Logins are hidden in it too.
+- Not confirmed yet with a real Devin command: watching the open sessions for 39 minutes on 2026-12-23 saw none run one.
+
 ## 0.1.0-alpha.43
 
 - Activity tab: the session's folder is always shown at the top; press it to copy the path.

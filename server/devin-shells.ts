@@ -1,6 +1,6 @@
 import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { hideSecrets } from "./redact.ts";
+import { hideSecrets } from "../shared/redact.ts";
 
 // Commands a Devin session is running right now. Devin does not report them to Paseo, but:
 // - each devin.exe writes its own log (name: start time and process id), which names its session
@@ -64,6 +64,8 @@ async function read(file: string, from: number, max: number) {
 export type DevinLog = { file: string; pid: number; began: number };
 type State = {
   log: DevinLog;
+  // When the log was last looked up.
+  found: number;
   offset: number;
   waiting: Map<string, number>;
   running: Map<string, Shell & { pid: number; born: number }>;
@@ -123,6 +125,16 @@ export function createShellReader(deps: Deps) {
       states.delete(session);
       state = undefined;
     }
+    // The session may have been opened again by a new Devin while another program got the old
+    // one's process id: look for a newer log from time to time.
+    if (state && deps.now() - state.found >= RECHECK) {
+      const log = await findLog(deps, session);
+      if (log?.file === state.log.file) state.found = deps.now();
+      else {
+        states.delete(session);
+        state = undefined;
+      }
+    }
     if (!state) {
       const log = await findLog(deps, session);
       // No open Devin process has this session, so it runs nothing.
@@ -130,6 +142,7 @@ export function createShellReader(deps: Deps) {
       const { size } = await read(log.file, 0, 0);
       state = {
         log,
+        found: deps.now(),
         offset: Math.max(0, size - TAIL),
         waiting: new Map(),
         running: new Map(),

@@ -18,6 +18,7 @@ import {
   changesOf,
   fileName,
   readActivity,
+  activeCalls,
   runningCall,
   runningSubagents,
   usesOf,
@@ -520,12 +521,12 @@ export function ActivityPanel({
   // A sub-agent call left open by a stopped turn is not running any more.
   const helpers = agent.running ? runningSubagents(activity) : [];
   const outputs = activity?.outputs ?? [];
-  // A call left open by a stopped turn is not running either. A command of a Devin session is
-  // listed as its shell where the host can tell.
-  const shellsListed = (devin && shellsKnown) || work.length > 0;
+  // A call left open by a stopped turn is not running either. A command is
+  // listed as its shell where the host found one.
   const active = agent.running
-    ? Object.entries({ ...activity?.calls, ...live }).flatMap(([callId, call]) =>
-        call && !(call.kind === "shell" && shellsListed) ? [{ callId, ...call }] : [],
+    ? activeCalls(
+        { ...activity?.calls, ...live },
+        shells.length > 0 || work.length > 0,
       )
     : [];
   const tasks =

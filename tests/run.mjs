@@ -572,6 +572,20 @@ import { usageFromPlan } from "../server/devin-usage.ts";
     spawn(902, now + 910, "bash.exe", 'bash.exe -c "two"'); spawn(901, now + 10, "bash.exe", 'bash.exe -c "one"');
     now += 4000;
     assert.deepEqual((await ids()).sort(), ["ddd444:job 800", "eee001:one", "eee002:two"]);
+    // Opened again by a new Devin, while the old process id lives on in another program.
+    alive.add(510);
+    const again = join(dir, "devin-next_20261223-110000_510.log");
+    appendFileSync(again, "Saved 1 message nodes for session calm-owl\n");
+    const old = family;
+    now += 31000;
+    family = [{ pid: 510, parent: 1, name: "devin.exe", born: new Date(2026, 11, 23, 11, 0, 0).getTime(), command: "" }];
+    appendFileSync(again, start("fff666", now));
+    alive.add(950);
+    family.push({ pid: 950, parent: 510, name: "bash.exe", born: now + 10, command: 'bash.exe -c "again"' });
+    now += 3000;
+    assert.deepEqual(await ids(), ["fff666:again"]);
+    alive.delete(510);
+    family = old;
     // Devin itself is gone.
     alive.delete(500);
     assert.deepEqual(await ids(), []);
@@ -879,7 +893,7 @@ import { usageFromPlan } from "../server/devin-usage.ts";
 }
 {
   // Connections: accounts and addresses only.
-  const { hideSecrets, plainAddress } = await import("../server/redact.ts");
+  const { hideSecrets, plainAddress } = await import("../shared/redact.ts");
   const { createConnectionReader, parseGhJson, parseGhText, parseRemotes } = await import("../server/connections.ts");
   const { parseDatabases } = await import("../server/devin-context.ts");
   for (const text of [
@@ -927,7 +941,7 @@ import { usageFromPlan } from "../server/devin-usage.ts";
 }
 {
   // Running calls, the programs below a shell, and the id Paseo has Devin's icon for.
-  const { collect, runningCall } = await import("../client/activity.ts");
+  const { activeCalls, collect, runningCall } = await import("../client/activity.ts");
   const { processTree } = await import("../server/devin-shells.ts");
   const { iconProvider } = await import("../shared/devin.ts");
   const call = (detail, status = "running", callId = "c", name = "t") => ({ type: "tool_call", callId, name, status, detail });
@@ -936,6 +950,11 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   assert.deepEqual(runningCall(call({ type: "unknown" }, "running", "c", "Called find from serena")), { kind: "mcp", label: "serena · find" });
   assert.equal(runningCall(call({ type: "shell", command: "x" }, "completed")), null);
   assert.equal(runningCall(call({ type: "sub_agent" })), null);
+  assert.equal(runningCall(call({ type: "shell", command: "x --token S3CRET" })).label, "x --token ***");
+  // A command stays visible until a shell is found for it.
+  const open = { a: runningCall(call({ type: "shell", command: "sleep 60" })), b: runningCall(call({ type: "read", filePath: "C:/w/a.ts" })), c: null };
+  assert.deepEqual(activeCalls(open, false).map((x) => x.callId), ["a", "b"]);
+  assert.deepEqual(activeCalls(open, true).map((x) => x.callId), ["b"]);
   const first = collect([{ seq: 1, item: call({ type: "search", query: "foo" }) }], "C:/w");
   assert.equal(first.calls.c.label, "foo");
   assert.equal(collect([{ seq: 2, item: call({ type: "search", query: "foo" }, "completed") }], "C:/w", first).calls.c, null);

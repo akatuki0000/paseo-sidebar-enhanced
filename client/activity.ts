@@ -1,3 +1,4 @@
+import { hideSecrets } from "../shared/redact.ts";
 import type { getPaseoClient } from "@getpaseo/plugin/client";
 import {
   countDiff,
@@ -148,7 +149,7 @@ export function runningCall(item: TimelineItem): RunningCall | null {
     case "sub_agent":
       return null;
     case "shell":
-      return { kind: "shell", label: text(d.command) };
+      return { kind: "shell", label: hideSecrets(text(d.command)) };
     case "read":
       return { kind: "read", label: fileName(d.filePath), path: d.filePath };
     case "edit":
@@ -166,6 +167,18 @@ export function runningCall(item: TimelineItem): RunningCall | null {
       return { kind: "other", label: item.name };
   }
 }
+/**
+ * The unfinished calls to list. A command is left out only while the host lists a shell, which is
+ * then its row: when no shell is found, for whatever reason, the command itself stays visible. It
+ * leaves the list when the call ends.
+ */
+export const activeCalls = (
+  calls: Record<string, RunningCall | null>,
+  shellListed: boolean,
+) =>
+  Object.entries(calls).flatMap(([callId, call]) =>
+    call && !(call.kind === "shell" && shellListed) ? [{ callId, ...call }] : [],
+  );
 export const changesOf = (a: Activity | undefined) =>
   fileChanges(Object.values(a?.files ?? {}), identity);
 export function usesOf(a: Activity | undefined, kind: "skill" | "mcp") {

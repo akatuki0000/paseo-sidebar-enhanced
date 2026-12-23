@@ -1,5 +1,5 @@
 import type { Connections } from "../shared/connections.ts";
-import { plainAddress } from "./redact.ts";
+import { plainAddress } from "../shared/redact.ts";
 
 type Run = (
   command: string,

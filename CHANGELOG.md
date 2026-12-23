@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-alpha.37
+
+- The activity panel moved from the bottom of the session list to a tab of the right side panel, beside Files and Changes. Open it with the アクティビティ button above the session list, the panel's + menu, or the Command Center. The setting that turned the old panel off is gone: close the tab instead.
+- Its text size, row height, spacing, and file icons match Paseo's Files tab.
+- 実行中のタスク and 成果物 fold on their own, and dragging the line between them resizes them. Both are remembered on this device.
+- Outputs open beside the conversation even when another pane, such as a terminal, has the focus. Files with the same name show their folder.
+- Fix: sessions whose provider does not report its shells (Devin) showed Paseo's raw "Background work inventory is unavailable". The panel now explains that those shells are not listed.
+
 ## 0.1.0-alpha.36
 
 - New "アクティビティ" panel under the session list: the running tasks and the outputs of the open session. It folds, and Settings → 表示 can turn it off.

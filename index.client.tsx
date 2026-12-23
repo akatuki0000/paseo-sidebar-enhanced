@@ -32,7 +32,7 @@ import {
 } from "./client/operations.ts";
 import { preview as checkSelection } from "./client/policy.ts";
 import { createTabs, type Tabs } from "./client/tabs.ts";
-import { ActivityPanel } from "./client/activity-panel.tsx";
+import { ActivityPanel, type ActivityView } from "./client/activity-panel.tsx";
 import React, {
   useMemo,
   useState,
@@ -56,6 +56,7 @@ import {
   useSubscription,
   useWorkspaceLayout,
   useActionScope,
+  useAgent,
   useAgents,
   useWorkspaces,
   useProjects,
@@ -66,6 +67,9 @@ import {
   type PluginSurfaceProps,
   type PluginClientContext,
   type PluginComposerItemProps,
+  type PluginLayoutTab,
+  type PluginWorkspaceLayout,
+  type PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
 import { tree, key, flatten, type Row } from "./client/tree.ts";
 import {
@@ -74,7 +78,7 @@ import {
   isDevinProvider,
   summarizeParent,
 } from "./shared/devin.ts";
-import { agentGroup, workspaceGroup, adapt } from "./client/adapter.ts";
+import { agentGroup, workspaceGroup, adapt, status } from "./client/adapter.ts";
 const schema = z.object({
   pins: z.array(z.string()).default([]),
   closed: z.array(z.string()).default([]),
@@ -83,8 +87,6 @@ const schema = z.object({
   large: z.boolean().default(false),
   autoOpen: z.boolean().default(false),
   badges: z.boolean().default(false),
-  activity: z.boolean().default(true),
-  activityOpen: z.boolean().default(true),
   showStateText: z.boolean().default(true),
   syncTabOrder: z.boolean().default(false),
   byActivity: z.boolean().default(true),
@@ -102,6 +104,16 @@ const prefs = defineSettings({
   scope: "device",
   version: 1,
   schema,
+});
+const activityPrefs = defineSettings({
+  id: "activity",
+  scope: "device",
+  version: 1,
+  schema: z.object({
+    tasksOpen: z.boolean().default(true),
+    outputsOpen: z.boolean().default(true),
+    tasksShare: z.number().min(0).max(1).nullable().default(null),
+  }),
 });
 const visibility = defineSettings({
   id: "visibility",
@@ -591,17 +603,6 @@ function Sidebar({
     ],
   );
   const current = active.agent ? key(active.agent.hostId, active.agent.id) : "";
-  // The activity panel follows the open session. Opening one of its files focuses a file tab, so
-  // the last session stays shown until another one, or another workspace, is opened.
-  const lastSession = React.useRef("");
-  if (current) lastSession.current = current;
-  const activityItem = rows.get(lastSession.current)?.item;
-  const activityAgent =
-    activityItem &&
-    active.workspace?.hostId === activityItem.host &&
-    active.workspace.id === activityItem.workspace
-      ? activityItem
-      : undefined;
   const choiceAnchor = React.useRef<string | null>(null);
   const closed = new Set(search || filter ? [] : s.closed);
   for (let p = rows.get(current)?.parent; p; p = p.parent) closed.delete(p.key);
@@ -2342,6 +2343,21 @@ function Sidebar({
           false,
           c.accent,
         )}
+        {client &&
+          chip(
+            "アクティビティ",
+            () => {
+              try {
+                if (!active.workspace) throw Error();
+                openActivity(client.workspaceLayout(active.workspace.id));
+                report("");
+              } catch {
+                report("ワークスペースを開いてから押してください");
+              }
+            },
+            false,
+            c.accent,
+          )}
         {chip(
           "表示設定",
           () => setOptionsOpen(!optionsOpen),
@@ -3623,38 +3639,6 @@ function Sidebar({
           ListEmptyComponent={<Text style={label}>該当なし / 未取得</Text>}
         />
       )}
-      {s.activity && activityAgent && (
-        <ActivityPanel
-          key={key(activityAgent.host, activityAgent.id)}
-          agent={{
-            host: activityAgent.host,
-            id: activityAgent.id,
-            title: activityAgent.title,
-            workspace: activityAgent.workspace,
-            cwd: activityAgent.cwd ?? "",
-            running: activityAgent.state === "RUN" || activityAgent.state === "INPUT",
-            reportsTasks: !isDevinProvider(activityAgent.provider),
-          }}
-          online={online.has(activityAgent.host)}
-          open={s.activityOpen}
-          onToggle={() => save({ activityOpen: !s.activityOpen })}
-          onOpenAgent={(id) => {
-            const target = rows.get(key(activityAgent.host, id));
-            if (target) open(target);
-          }}
-          client={client}
-          colors={c}
-          size={ink}
-          subsessions={items
-            .filter(
-              (a) =>
-                a.host === activityAgent.host &&
-                a.parent === activityAgent.id &&
-                (a.state === "RUN" || a.state === "INPUT" || a.state === "BG"),
-            )
-            .map((a) => ({ id: a.id, title: a.title || a.id }))}
-        />
-      )}
       <View style={line}>
         {button(
           review
@@ -3937,12 +3921,6 @@ function SettingsScreen({ theme }: PluginSurfaceProps) {
             s.showStateText,
             { showStateText: !s.showStateText },
           )}
-          {toggleRow(
-            "アクティビティ欄",
-            "開いているセッションの実行中タスクと成果物を、一覧の下に表示します。",
-            s.activity,
-            { activity: !s.activity },
-          )}
           <View
             style={{
               flexDirection: "row",
@@ -4044,6 +4022,150 @@ function SettingsScreen({ theme }: PluginSurfaceProps) {
         ×・中クリック・ショートカットは、アーカイブや停止ではなく「非表示」として扱います。破壊的操作は確認画面のあとにだけ実行されます。
       </Text>
     </ScrollView>
+  );
+}
+const openActivity = (layout: PluginWorkspaceLayout) =>
+  void layout.open(
+    { panelId: "activity" },
+    { placement: { type: "explorer" } },
+  );
+const agentOf = (t: PluginLayoutTab | undefined) =>
+  t?.panelId === "paseo/agent" && typeof t.params.agentId === "string"
+    ? t.params.agentId
+    : "";
+// The right side panel's activity tab. It follows the focused session; while a file or a terminal
+// has the focus, the last session stays.
+function ActivityTab({
+  theme,
+  host,
+  workspaceId,
+  navigation,
+  tabs,
+}: PluginWorkspacePanelProps & { tabs: Tabs }) {
+  const c = theme.colors;
+  const size = {
+    base: theme.fontSize?.base ?? 14,
+    sm: theme.fontSize?.sm ?? 12,
+  };
+  const layout = useWorkspaceLayout(workspaceId);
+  const focused = useWorkspaceLayout(workspaceId, (l) =>
+    agentOf(l.tabs.find((t) => t.id === l.focusedTabId)),
+  );
+  const shown = useWorkspaceLayout(workspaceId, (l) => {
+    for (const p of l.panes) {
+      const id = agentOf(l.tabs.find((t) => t.id === p.activeTabId));
+      if (p.kind === "main" && id) return id;
+    }
+    return "";
+  });
+  const last = React.useRef("");
+  if (focused) last.current = focused;
+  const id = last.current || shown;
+  const agent = useAgent(id, (a) =>
+    JSON.stringify({
+      title: a.title || a.id,
+      provider: a.provider,
+      cwd: a.cwd,
+      running: ["RUN", "INPUT"].includes(status(a, true)),
+    }),
+  );
+  // The parent links set in the session list count as well.
+  const tree = useSettings(prefs);
+  const parents = tree.status === "ready" ? tree.values.parents : {};
+  const running = useAgents({
+    groupBy: (a) =>
+      a.ref.hostId === host.id && ["RUN", "INPUT", "BG"].includes(status(a, true))
+        ? JSON.stringify([
+            a.ref.id,
+            a.title || a.ref.id,
+            a.parentAgent?.hostId === host.id ? a.parentAgent.id : "",
+          ])
+        : "",
+  });
+  const subsessions = running.flatMap((g) => {
+    if (!g.key) return [];
+    const [child, title, parent] = JSON.parse(String(g.key)) as string[];
+    const owner = parents[key(host.id, child)] ?? key(host.id, parent);
+    return child !== id && owner === key(host.id, id)
+      ? [{ id: child, title }]
+      : [];
+  });
+  const online = useHosts().some(
+    (h) => h.serverId === host.id && h.status === "online",
+  );
+  const doc = useSettings(activityPrefs);
+  const stored: ActivityView =
+    doc.status === "ready"
+      ? doc.values
+      : { tasksOpen: true, outputsOpen: true, tasksShare: null };
+  // Changes show at once and are saved as soon as no other save is running.
+  const [local, setLocal] = useState<Partial<ActivityView>>({});
+  const view = { ...stored, ...local };
+  const unsaved = React.useRef(false);
+  useEffect(() => {
+    if (!unsaved.current || doc.status !== "ready" || doc.saving) return;
+    unsaved.current = false;
+    void doc.save({ ...doc.values, ...local }, doc.revision).then((ok) => {
+      // Saved: the document leads again, so other workspaces' tabs stay in step.
+      if (ok && !unsaved.current) setLocal({});
+    });
+  }, [doc, local]);
+  if (!id || !agent)
+    return (
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16 }}>
+        <Text style={{ color: c.foregroundMuted, fontSize: size.base, textAlign: "center" }}>
+          セッションを開くと、実行中のタスクと成果物を表示します
+        </Text>
+      </View>
+    );
+  const info = JSON.parse(agent) as {
+    title: string;
+    provider: string;
+    cwd: string | null;
+    running: boolean;
+  };
+  return (
+    <ActivityPanel
+      key={key(host.id, id)}
+      agent={{
+        host: host.id,
+        id,
+        title: info.title,
+        provider: info.provider,
+        cwd: info.cwd ?? "",
+        running: info.running,
+        reportsTasks: !isDevinProvider(info.provider),
+      }}
+      subsessions={subsessions}
+      online={online}
+      view={view}
+      onView={(change) => {
+        unsaved.current = true;
+        setLocal((old) => ({ ...old, ...change }));
+      }}
+      onOpenAgent={(child) => {
+        navigation?.openAgent({ serverId: host.id, agentId: child });
+        tabs.reveal(host.id, child);
+      }}
+      onOpenFile={(path) => {
+        // Beside the conversation, not in whichever pane has the focus (a terminal, for one).
+        const pane = layout
+          .get()
+          .panes.find(
+            (p) =>
+              p.kind === "main" &&
+              p.tabIds.some(
+                (t) => agentOf(layout.get().tabs.find((x) => x.id === t)) === id,
+              ),
+          );
+        layout.open(
+          { panelId: "paseo/file", params: { path } },
+          pane && { placement: { type: "pane", paneId: pane.id } },
+        );
+      }}
+      colors={c}
+      size={size}
+    />
   );
 }
 export default function contribute(client: PluginClientContext) {
@@ -4280,6 +4402,20 @@ export default function contribute(client: PluginClientContext) {
           </View>
         );
       },
+    }),
+    client.addWorkspacePanel({
+      id: "activity",
+      title: "アクティビティ",
+      icon: "Activity",
+      locations: ["explorer"],
+      Component: (props) => <ActivityTab {...props} tabs={tabs} />,
+    }),
+    client.addCommandCenterItem({
+      id: "open-activity",
+      title: "アクティビティを右パネルに開く",
+      icon: "Activity",
+      context: "workspace",
+      onSelect: ({ workspaceLayout }) => openActivity(workspaceLayout),
     }),
     client.addAction({
       id: "hide",

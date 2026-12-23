@@ -470,3 +470,22 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   assert.deepEqual((await readActivity(api, "a", "C:/w", next)).outputs.map((o) => o.path), ["C:/w/h1.md"]);
   console.log("PASS activity panel outputs and running sub-agents");
 }
+{
+  // Activity tab: heights of the two sections.
+  const { DIVIDER, sectionHeights, tasksShare } = await import("../client/activity-layout.ts");
+  const h = (area, rows, share = null) => sectionHeights({ area, header: 36, rows, share }).tasks;
+  assert.equal(h(800, 90), 126);
+  assert.equal(h(800, 900), 320);
+  assert.equal(h(800, 0), 88);
+  assert.equal(h(800, 0, 0.5), 400);
+  assert.equal(h(800, 0, 1), 800 - DIVIDER - 88);
+  assert.equal(h(100, 500, 0.9), (100 - DIVIDER) / 2);
+  assert.equal(h(0, 0), 0);
+  assert.equal(tasksShare(400, 800), 0.5);
+  assert.equal(tasksShare(-50, 800), 88 / 800);
+  assert.equal(tasksShare(10, 0), 0);
+  const { fileIcon } = await import("../client/file-icons.ts");
+  assert.notEqual(fileIcon("a.MD").svg, fileIcon("a.pdf").svg);
+  assert.equal(fileIcon("a.xlsx").svg, fileIcon("a.pdf").svg);
+  console.log("PASS activity tab section heights and file icons");
+}

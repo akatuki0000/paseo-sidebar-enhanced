@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.45
+
+- Fix: with several sessions selected, the bulk archive and delete confirmation pushed its text field and run button out of view. It now opens over the list, only the session names scroll, and it can be cancelled.
+- Bulk operations with more than 10 sessions selected say why they do not start; before, the buttons did nothing.
+
 ## 0.1.0-alpha.44
 
 - Fix: after a Devin session was closed and opened again, its shell commands could stay missing when Windows had given the old Devin's process id to another program. The session's log is now looked up again every 30 seconds.

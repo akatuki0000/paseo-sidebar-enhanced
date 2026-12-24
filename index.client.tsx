@@ -1178,8 +1178,13 @@ function Sidebar({
     }
   }
   async function prepareBatch(operation: "archive" | "delete") {
-    if (operationRef.current || !selected.length || selected.length > 10)
+    if (operationRef.current || !selected.length) return;
+    if (selected.length > 10) {
+      report(
+        `一括操作は最大10件です（選択中 ${selected.length}件）。選択を減らしてください。`,
+      );
       return;
+    }
     operationRef.current = true;
     setBusy(true);
     setBatch([]);
@@ -3657,41 +3662,103 @@ function Sidebar({
               "danger",
             )}
           </View>
-          {batch.map((x) => (
-            <Text key={x.plan.token} style={label}>
-              {x.plan.title} · {x.request.id}
-            </Text>
-          ))}
-          {!!batch.length && (
-            <>
-              <Text style={{ ...label, marginTop: 6, fontWeight: "600" }}>
-                確認文字 {batch[0].request.operation.toUpperCase()} を入力
+        </View>
+      )}
+      {review && (batch.length > 0 || batchOutput.length > 0) && (
+        // Over the list, like the other operation pages: only the names scroll, so the
+        // confirmation below them can be reached with any number of sessions.
+        <View
+          nativeID="sbe-batch"
+          style={{
+            ...card,
+            position: "absolute",
+            zIndex: 50,
+            top: 4,
+            left: 4,
+            right: 4,
+            marginVertical: 0,
+            maxHeight: Math.max(220, rootSize.h - 8),
+            borderColor: controls.border,
+            borderTopWidth: 3,
+            borderTopColor: c.accent,
+            backgroundColor: controls.panel,
+            shadowColor: "#000",
+            shadowOpacity: 0.35,
+            shadowRadius: 12,
+            shadowOffset: { width: 0, height: 4 },
+            elevation: 8,
+          }}
+        >
+          <Text style={{ ...label, fontWeight: "700", flexShrink: 0 }}>
+            {batch.length
+              ? (batch[0].request.operation === "archive"
+                  ? "一括アーカイブ"
+                  : "一括完全削除（復元不可）") +
+                " " +
+                batch.length +
+                "件"
+              : "一括操作の結果"}
+          </Text>
+          <ScrollView
+            style={{ flexGrow: 0, flexShrink: 1, minHeight: 0, marginVertical: 4 }}
+            keyboardShouldPersistTaps="handled"
+          >
+            {batch.map((x) => (
+              <View key={x.plan.token} style={{ paddingVertical: 3 }}>
+                <Text style={label}>{x.plan.title}</Text>
+                <Text selectable style={panelHint}>
+                  {x.request.id}
+                </Text>
+              </View>
+            ))}
+            {batchOutput.map((x, i) => (
+              <Text key={i} style={label}>
+                {x}
               </Text>
-              <TextInput
-                accessibilityLabel="一括確認文字"
-                placeholder={batch[0].request.operation.toUpperCase()}
-                placeholderTextColor={c.foregroundMuted}
-                value={batchText}
-                onChangeText={setBatchText}
-                editable={!busy}
-                autoCapitalize="characters"
-                style={{ ...label, ...field, marginVertical: 4, minHeight: 36 }}
-              />
+            ))}
+          </ScrollView>
+          <View style={{ flexShrink: 0 }}>
+            {!!batch.length && (
+              <>
+                <Text style={{ ...label, fontWeight: "600" }}>
+                  確認文字 {batch[0].request.operation.toUpperCase()} を入力
+                </Text>
+                <Text style={panelHint}>確認は30秒有効です。</Text>
+                <TextInput
+                  accessibilityLabel="一括確認文字"
+                  placeholder={batch[0].request.operation.toUpperCase()}
+                  placeholderTextColor={c.foregroundMuted}
+                  value={batchText}
+                  onChangeText={setBatchText}
+                  editable={!busy}
+                  autoCapitalize="characters"
+                  style={{ ...label, ...field, marginVertical: 4, minHeight: 36 }}
+                />
+              </>
+            )}
+            <View style={line}>
               {button(
-                "一括実行",
-                () => void runBatch(),
+                batch.length ? "キャンセル" : "閉じる",
+                () => {
+                  setBatch([]);
+                  setBatchText("");
+                  setBatchOutput([]);
+                },
                 false,
-                "一括実行",
-                busy || batchText !== batch[0].request.operation.toUpperCase(),
-                batch[0].request.operation === "delete" ? "danger" : "primary",
+                batch.length ? "一括操作をキャンセル" : "一括操作の結果を閉じる",
+                busy,
               )}
-            </>
-          )}
-          {batchOutput.map((x, i) => (
-            <Text key={i} style={label}>
-              {x}
-            </Text>
-          ))}
+              {!!batch.length &&
+                button(
+                  busy ? "実行中…" : "一括実行",
+                  () => void runBatch(),
+                  false,
+                  "一括実行",
+                  busy || batchText !== batch[0].request.operation.toUpperCase(),
+                  batch[0].request.operation === "delete" ? "danger" : "primary",
+                )}
+            </View>
+          </View>
         </View>
       )}
       {review ? (

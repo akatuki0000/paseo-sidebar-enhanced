@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.46
+
+- Fix: background sessions (made by another session and hidden from Paseo's own lists) could not be archived or deleted, and a click on one opened its menu instead of the conversation. They now work like the others; the confirmation says that the session is a background one. Paseo's internal sessions stay excluded.
+- The bulk confirmation shows the same notes per session as the single one, such as a running turn that would be stopped.
+
 ## 0.1.0-alpha.45
 
 - Fix: with several sessions selected, the bulk archive and delete confirmation pushed its text field and run button out of view. It now opens over the list, only the session names scroll, and it can be cancelled.

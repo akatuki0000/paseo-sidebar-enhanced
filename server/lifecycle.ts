@@ -60,8 +60,11 @@ export async function validateLeaf(
   // Only identity and a deliberate pin / terminal protection stop the operation.
   // Everything else (a running turn, open tabs, a parent or children, a session that is
   // not yet stopped or archived) is reported in the confirmation and left to the user.
-  if (actual.background || actual.internal)
-    throw Error("内部・バックグラウンドのセッションは対象外です");
+  if (actual.internal) throw Error("Paseo 内部のセッションは対象外です");
+  // Hidden from Paseo's own lists but addressed by id like any other, and listed here: without
+  // this there would be no way to put one away.
+  if (actual.background)
+    notes.push("バックグラウンドのセッションです（Paseo の標準の一覧には出ません）");
   if (
     actual.activeTurn ||
     actual.nextTurnPending ||

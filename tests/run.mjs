@@ -967,3 +967,22 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   assert.deepEqual(["devin-acp", "devin-dab", "codex"].map(iconProvider), ["devin", "devin", "codex"]);
   console.log("PASS running calls, programs below a shell, Devin icon id");
 }
+{
+  // Background sessions can be put away; Paseo's internal ones and protected ones cannot.
+  const { validateLeaf } = await import("../server/lifecycle.ts");
+  const agent = (o) => ({ id: "a", workspaceId: "w", updatedAt: "1", status: "idle", archivedAt: null, labels: {}, pendingPermissions: [], ...o });
+  const api = (a) => ({ agents: {
+    list: async () => ({ entries: [{ agent: a }], pageInfo: { hasMore: false, nextCursor: null } }),
+    ref: () => ({ address: { serverId: "h" }, refresh: async () => ({ agent: a }) }),
+  } });
+  const input = { host: "h", id: "a", workspace: "w", operation: "archive", protected: false, open: false };
+  let notes = [];
+  await validateLeaf(api(agent({})), input, notes);
+  assert.deepEqual(notes, []);
+  assert.equal((await validateLeaf(api(agent({ background: true })), input, notes)).id, "a");
+  assert(notes.length === 1 && notes[0].includes("バックグラウンド"));
+  await assert.rejects(validateLeaf(api(agent({ background: true, internal: true })), input), /内部/);
+  await assert.rejects(validateLeaf(api(agent({ background: true })), { ...input, protected: true }), /保護/);
+  await assert.rejects(validateLeaf(api(agent({ background: true })), { ...input, workspace: "x" }), /同一性/);
+  console.log("PASS background sessions can be archived, internal ones cannot");
+}

@@ -1057,7 +1057,6 @@ function Sidebar({
       r.item &&
       // A missing parent affects tree placement, not the child's existing conversation.
       (!r.warning || r.warning === "親不明") &&
-      !r.item.helper &&
       online.has(r.item.host)
     ) {
       try {
@@ -3709,6 +3708,11 @@ function Sidebar({
                 <Text selectable style={panelHint}>
                   {x.request.id}
                 </Text>
+                {x.plan.notes.map((n) => (
+                  <Text key={n} style={{ ...panelHint, color: panelWarning }}>
+                    {n}
+                  </Text>
+                ))}
               </View>
             ))}
             {batchOutput.map((x, i) => (

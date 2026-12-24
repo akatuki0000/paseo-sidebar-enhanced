@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { CHANNEL_DIR, selectedChannel } from "./devin-cli.ts";
 
 // The account's current quota, asked from Devin's own server the way the `devin` CLI asks it at
 // every start. Devin prints it nowhere, and Devin Desktop's cached copy only changes while
@@ -20,14 +21,14 @@ function field(text: string, name: string) {
   return m?.[1] || null;
 }
 
-/** The login of Devin Next, or null when there is none for the official server. */
+/** The login of the selected channel (NEXT or stable), or null when there is none for the official server. */
 export async function readDevinKey(
   env: Env = process.env,
 ): Promise<string | null> {
   if (!env.APPDATA) return null;
   try {
     const text = await readFile(
-      join(env.APPDATA, "devin", "cli-next", "credentials.toml"),
+      join(env.APPDATA, "devin", CHANNEL_DIR[selectedChannel(env)], "credentials.toml"),
       "utf8",
     );
     // An account of another server (an enterprise one) is not ours to ask here.

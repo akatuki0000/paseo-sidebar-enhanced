@@ -122,7 +122,7 @@ export function mergeMcp(
 }
 
 type Deps = {
-  run(args: string[], cwd: string): Promise<string>;
+  run(command: string[], args: string[], cwd: string): Promise<string>;
   // The log of the session's running Devin; null when it is not open.
   log(session: string): Promise<DevinLog | null>;
   text(log: DevinLog): Promise<string>;
@@ -130,25 +130,26 @@ type Deps = {
 };
 const KEEP = 30000;
 export function createContextReader(deps: Deps) {
-  // The lists depend on the folder only: sessions in one folder share them.
+  // The lists depend on the folder and the CLI only: such sessions share them.
   const lists = new Map<string, { at: number; value: Promise<string[]> }>();
-  const list = (cwd: string) => {
-    const old = lists.get(cwd);
+  const list = (command: string[], cwd: string) => {
+    const key = JSON.stringify([command, cwd]);
+    const old = lists.get(key);
     if (old && deps.now() - old.at < KEEP) return old.value;
     const value = Promise.all(
-      ["rules", "skills", "mcp"].map((what) => deps.run([what, "list"], cwd)),
+      ["rules", "skills", "mcp"].map((what) => deps.run(command, [what, "list"], cwd)),
     );
-    lists.set(cwd, { at: deps.now(), value });
+    lists.set(key, { at: deps.now(), value });
     // A failure is not kept.
     value.catch(() => {
-      if (lists.get(cwd)?.value === value) lists.delete(cwd);
+      if (lists.get(key)?.value === value) lists.delete(key);
     });
     if (lists.size > 30) lists.delete(lists.keys().next().value!);
     return value;
   };
-  return async (session: string, cwd: string) => {
+  return async (session: string, cwd: string, command: string[]) => {
     const [[rules, skills, mcp], states] = await Promise.all([
-      list(cwd),
+      list(command, cwd),
       deps
         .log(session)
         .then(async (log) => (log ? parseMcpLog(await deps.text(log)) : null))

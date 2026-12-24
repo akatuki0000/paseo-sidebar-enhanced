@@ -11,6 +11,8 @@ export const prepareNativeFork = defineRpc({
   input: source,
   output: z.object({
     parentNativeId: nativeId,
+    // The Devin CLI that has the session, as typed into PowerShell.
+    command: z.string(),
     cwd: z.string(),
     title: z.string(),
   }),

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.47
+
+- Sessions of the "Devin CLI" plugin (`devin-cli`, `devin-cli-swe-check`) get every Devin feature of the sidebar. Lists, summaries and native forks use the CLI of the channel (NEXT or stable) the session was created with.
+- The Devin executable inside Devin Desktop is no longer the default. Without a `devin-acp` command or a Devin ACP Bridge configuration, the installed Devin CLI is used.
+- The Devin quota is asked for the login of the channel selected in the "Devin CLI" plugin (NEXT without it).
+- Native fork shows the command with the full path of the Devin CLI, for PowerShell.
+
 ## 0.1.0-alpha.46
 
 - Fix: background sessions (made by another session and hidden from Paseo's own lists) could not be archived or deleted, and a click on one opened its menu instead of the conversation. They now work like the others; the confirmation says that the session is a background one. Paseo's internal sessions stay excluded.

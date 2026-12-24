@@ -337,7 +337,7 @@ import { usageFromPlan } from "../server/devin-usage.ts";
 }
 {
   const { withProfileInstructions, insertProfileInstructions, profileInstructionBlock, DEFAULT_INLINE_PROVIDERS } = await import("../client/operations.ts");
-  assert.deepEqual(DEFAULT_INLINE_PROVIDERS, ["devin-acp"]);
+  assert.deepEqual(DEFAULT_INLINE_PROVIDERS, ["devin-acp", "devin-cli", "devin-cli-swe-check"]);
   const plan = (provider) => ({ provider, profile: { id: "p", name: "Planner", provider, systemPrompt: "Plan first." } });
   // The provider list is a setting: another provider can be added, or Devin removed.
   assert(withProfileInstructions(plan("other-acp"), "task", ["devin-acp", "other-acp"]).startsWith("<system_prompt"));
@@ -358,7 +358,7 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   const { devinSessionIdOf, encodeNativeId } = await import("../server/native-fork.ts");
   assert(isDevinProvider("devin-acp") && isDevinProvider("devin-dab") && isDevinProvider("devin-dab-review"));
   assert(!isDevinProvider("codex") && !isDevinProvider("") && !isDevinProvider(undefined) && !isDevinProvider(null));
-  assert.deepEqual([...DEVIN_PROVIDER_IDS], ["devin-acp", "devin-dab", "devin-dab-review"]);
+  assert.deepEqual([...DEVIN_PROVIDER_IDS], ["devin-acp", "devin-cli", "devin-cli-swe-check", "devin-dab", "devin-dab-review"]);
   const mk = (provider, persistence) => ({ provider, persistence });
   for (const provider of ["devin-dab", "devin-dab-review"]) {
     assert.equal(devinSessionIdOf(mk(provider, { provider, sessionId: "sample-slug", nativeHandle: "sample-slug" })), "sample-slug");
@@ -389,6 +389,55 @@ import { usageFromPlan } from "../server/devin-usage.ts";
     rmSync(state, { recursive: true, force: true });
   }
   console.log("PASS Devin Bridge providers are treated as Devin");
+}
+{
+  // Sessions of the "Devin CLI" plugin use the CLI of the channel they were created with.
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { devinCliExe, selectedChannel } = await import("../server/devin-cli.ts");
+  const { devinCommand } = await import("../server/devin-command.ts");
+  const { readDevinKey } = await import("../server/devin-quota.ts");
+  const { channelOf, encodeNativeId, nativeIdOf } = await import("../server/native-fork.ts");
+  const dir = mkdtempSync(join(tmpdir(), "sbe-cli-"));
+  const names = ["PASEO_SBE_DEVIN_CMD", "PASEO_DEVIN_CLI_STATE_DIR", "PASEO_DEVIN_CLI_BASE", "DAB_STATE_DIR"];
+  const old = Object.fromEntries(names.map((n) => [n, process.env[n]]));
+  try {
+    delete process.env.PASEO_SBE_DEVIN_CMD;
+    for (const n of names.slice(1)) process.env[n] = dir;
+    const place = (channel, version) => {
+      const bin = join(dir, "devin", channel, "_versions", version, "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, "devin.exe"), "");
+      return join(bin, "devin.exe");
+    };
+    const session = (channel) => ({ provider: "devin-cli", channel });
+    await assert.rejects(devinCommand(dir, session("next")), /NEXT/);
+    assert.equal(selectedChannel(), "next");
+    const next9 = place("cli-next", "3000.9.1"), next10 = place("cli-next", "3000.10.0"), stable = place("cli", "3000.17.27");
+    assert.equal(devinCliExe("next"), next10);
+    writeFileSync(join(dir, "state.json"), JSON.stringify({ channel: "stable", channels: { next: { exe: next9 }, stable: { exe: join(dir, "gone.exe") } } }));
+    assert.deepEqual([selectedChannel(), devinCliExe("next"), devinCliExe("stable")], ["stable", next9, stable]);
+    assert.deepEqual(await devinCommand(dir, session("next")), [next9]);
+    assert.deepEqual(await devinCommand(dir, session(null)), [stable]);
+    // Each other provider keeps its own executable.
+    writeFileSync(join(dir, "dab.json"), JSON.stringify({ agent: { exe: "X:\\dab.exe", args: ["acp", "--process-model", "in-process"] } }));
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ agents: { providers: { "devin-acp": { command: ["X:\\acp.exe", "acp"] } } } }));
+    assert.deepEqual(await devinCommand(dir, { provider: "devin-dab" }), ["X:\\dab.exe"]);
+    assert.deepEqual(await devinCommand(dir, { provider: "devin-acp" }), ["X:\\acp.exe"]);
+    assert.deepEqual(await devinCommand(dir, session("next")), [next9]);
+    for (const [d, key] of [["cli-next", "key-next"], ["cli", "key-stable"]]) writeFileSync(join(dir, "devin", d, "credentials.toml"), 'api_server_url = "https://server.codeium.com"\nwindsurf_api_key = "' + key + '"\n');
+    assert.equal(await readDevinKey({ APPDATA: dir, PASEO_DEVIN_CLI_STATE_DIR: dir }), "key-stable");
+    const agent = (sessionId) => ({ provider: "devin-cli", persistence: { provider: "devin-cli", sessionId } });
+    const saved = agent(encodeNativeId("sample-slug", "stable"));
+    assert.deepEqual([nativeIdOf(saved), channelOf(saved)], ["sample-slug", "stable"]);
+    assert.equal(channelOf(agent(encodeNativeId("sample-slug"))), null);
+    assert.equal(nativeIdOf(agent('plugin:{"version":1,"data":{"sessionId":"sample-slug","channel":"other"}}')), null);
+  } finally {
+    for (const n of names) if (old[n] === undefined) delete process.env[n]; else process.env[n] = old[n];
+    rmSync(dir, { recursive: true, force: true });
+  }
+  console.log("PASS Devin CLI by channel, shared with the Devin CLI plugin");
 }
 {
   // Parent already open in Paseo: the transcript comes from Paseo's own timeline.
@@ -649,24 +698,24 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   assert.equal(parseMcpLog("").size, 0);
   let now = 0, runs = 0, log = { file: "f", pid: 1, began: 0 }, broken = false;
   const read = createContextReader({
-    run: async ([what]) => { runs++; if (broken) throw Error("no devin"); return lists[what]; },
+    run: async (_command, [what]) => { runs++; if (broken) throw Error("no devin"); return lists[what]; },
     log: async () => log, text: async () => text, now: () => now,
   });
-  const r = await read("s", "C:/p");
+  const r = await read("s", "C:/p", ["devin"]);
   assert.deepEqual(r.rules.map((x) => [x.name, x.when, x.path]), [["AGENTS", "always-on", "C:\\p q\\AGENTS.md"], ["long name", "glob: *.ts", "C:\\r.md"]]);
   assert.deepEqual(r.skills.map((x) => [x.name, x.sources, x.description]), [["devin-cli", [], "Docs"], ["own", ["C:\\p"], "Own"], ["xlcom", ["claude", "windsurf-next"], "Excel  fast"]]);
   assert.deepEqual(Object.fromEntries(r.mcp.map((x) => [x.name, x.state])), { "off one": "disabled", good: "connected", bad: "failed", late: "unused", paseo: "connected", slow: "connecting" });
   assert.ok(!JSON.stringify(r).includes("SECRET"));
-  await read("s", "C:/p");
+  await read("s", "C:/p", ["devin"]);
   assert.equal(runs, 3);
   // The session is not open: only the settings are known.
   log = null; now = 31000;
-  const closed = await read("s", "C:/p");
+  const closed = await read("s", "C:/p", ["devin"]);
   assert.equal(runs, 6);
   assert.equal(closed.open, false);
   assert.equal(closed.mcp.find((x) => x.name === "good").state, "configured");
-  const lost = createContextReader({ run: async ([w]) => lists[w], log: async () => { throw Error("busy"); }, text: async () => "", now: () => 0 });
-  assert.equal((await lost("s", "C:/p")).open, null);
+  const lost = createContextReader({ run: async (_command, [w]) => lists[w], log: async () => { throw Error("busy"); }, text: async () => "", now: () => 0 });
+  assert.equal((await lost("s", "C:/p", ["devin"])).open, null);
   // An empty answer about a process is asked again, and is never taken for an ended one.
   const { windowsFamily } = await import("../server/devin-shells.ts");
   const answers = ["", '{"pid":5,"parent":1,"name":"devin.exe","born":1,"command":""}', "", "[]"];
@@ -675,9 +724,9 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   await assert.rejects(family(5), /取得できません/);
   assert.equal(answers.length, 0);
   broken = true; now = 90000;
-  await assert.rejects(read("s", "C:/p"), /no devin/);
+  await assert.rejects(read("s", "C:/p", ["devin"]), /no devin/);
   broken = false;
-  assert.equal((await read("s", "C:/p")).rules.length, 2);
+  assert.equal((await read("s", "C:/p", ["devin"])).rules.length, 2);
   console.log("PASS Devin rules, skills and MCP states without their commands");
 }
 {

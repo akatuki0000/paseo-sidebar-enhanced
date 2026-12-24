@@ -6,14 +6,16 @@ import type {
 } from "../shared/native-fork.ts";
 import { listDirectory, type PaseoApi, type PaseoAgent } from "./lifecycle.ts";
 import { isDevinProvider } from "../shared/devin.ts";
+import { isChannel, type DevinChannel } from "./devin-cli.ts";
 
 export const nativeIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
-export function encodeNativeId(id: string) {
+// The "Devin CLI" plugin also saves the channel, because each channel has its own sessions.
+export function encodeNativeId(id: string, channel?: DevinChannel | null) {
   if (!nativeIdPattern.test(id))
     throw Error("Devin セッションIDの形式が不正です");
-  return "plugin:" + JSON.stringify({ version: 1, data: { sessionId: id } });
+  return "plugin:" + JSON.stringify({ version: 1, data: channel ? { sessionId: id, channel } : { sessionId: id } });
 }
-export function nativeIdOf(a: PaseoAgent): string | null {
+function saved(a: PaseoAgent): { id: string; channel: DevinChannel | null } | null {
   if (
     !isDevinProvider(a.provider) ||
     a.persistence?.provider !== a.provider ||
@@ -23,17 +25,21 @@ export function nativeIdOf(a: PaseoAgent): string | null {
   try {
     const parsed = JSON.parse(a.persistence.sessionId.slice(7));
     const id = parsed?.data?.sessionId;
+    const channel = isChannel(parsed?.data?.channel) ? parsed.data.channel : null;
     if (
       typeof id !== "string" ||
       !nativeIdPattern.test(id) ||
-      encodeNativeId(id) !== a.persistence.sessionId
+      encodeNativeId(id, channel) !== a.persistence.sessionId
     )
       return null;
-    return id;
+    return { id, channel };
   } catch {
     return null;
   }
 }
+export const nativeIdOf = (a: PaseoAgent) => saved(a)?.id ?? null;
+/** The channel a session of the "Devin CLI" plugin was created with. */
+export const channelOf = (a: PaseoAgent) => saved(a)?.channel ?? null;
 // Devin session id of a devin-acp agent, whichever way Paseo stored it: the
 // nativeHandle, the plugin-wrapped sessionId, or (older agents without a
 // nativeHandle) the plain sessionId, which is the Devin slug itself.
@@ -130,8 +136,7 @@ export async function checkForkTarget(api: PaseoApi, input: NativeForkTarget) {
     if (
       isDevinProvider(a.provider) &&
       (nativeIdOf(a) === input.forkId ||
-        a.persistence?.nativeHandle === input.forkId ||
-        a.persistence?.sessionId === encodeNativeId(input.forkId))
+        a.persistence?.nativeHandle === input.forkId)
     )
       throw Error("その Devin セッションは Paseo に登録済みです");
   }

@@ -1,83 +1,66 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { devinCliExe, selectedChannel, type DevinChannel } from "./devin-cli.ts";
 
-/** The `devin` command: the Paseo provider's own command, an override for tests, or the default install. */
+const strings = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string");
+// Without "acp" and what follows it: the caller adds its own arguments.
+const base = (command: string[]) => {
+  const at = command.indexOf("acp", 1);
+  return at < 0 ? command : command.slice(0, at);
+};
+async function json(...path: string[]): Promise<any> {
+  try {
+    return JSON.parse(await readFile(join(...path), "utf8"));
+  } catch {
+    return null;
+  }
+}
+async function fromConfig(home: string | undefined) {
+  const command =
+    home &&
+    (await json(home, "config.json"))?.agents?.providers?.["devin-acp"]?.command;
+  return strings(command) ? base(command) : null;
+}
+// The provider command of the Devin ACP Bridge is a node proxy, which is not a Devin command; its
+// own config names the real executable.
+async function fromBridge(home: string | undefined, review: boolean) {
+  const state =
+    process.env.DAB_STATE_DIR ??
+    join(process.env.USERPROFILE ?? home ?? ".", ".devin-acp-bridge");
+  const agent = (await json(state, ...(review ? ["review"] : []), "dab.json"))?.agent;
+  if (typeof agent?.exe !== "string" || !agent.exe.trim()) return null;
+  return base([agent.exe, ...(strings(agent.args) ? agent.args : [])]);
+}
+
+/**
+ * The `devin` command for a session: the CLI its own provider runs, so that the session is looked
+ * up in the database it was saved in. `PASEO_SBE_DEVIN_CMD` replaces it in tests.
+ */
 export async function devinCommand(
   home: string | undefined,
+  session: { provider?: string; channel?: DevinChannel | null } = {},
 ): Promise<string[]> {
   const override = process.env.PASEO_SBE_DEVIN_CMD;
   if (override) {
     const parsed = JSON.parse(override);
-    if (
-      Array.isArray(parsed) &&
-      parsed.every((x) => typeof x === "string") &&
-      parsed.length
-    )
-      return parsed;
+    if (strings(parsed)) return parsed;
     throw Error("PASEO_SBE_DEVIN_CMD が不正です");
   }
-  try {
-    if (home) {
-      const config = JSON.parse(
-        await readFile(join(home, "config.json"), "utf8"),
-      );
-      const command = config?.agents?.providers?.["devin-acp"]?.command;
-      if (
-        Array.isArray(command) &&
-        command.length &&
-        command.every((x: unknown) => typeof x === "string")
-      )
-        // Without the trailing "acp": the caller adds its own arguments.
-        return command[command.length - 1] === "acp"
-          ? command.slice(0, -1)
-          : command;
-    }
-  } catch {
-    // fall through to the default install
+  const { provider } = session;
+  if (!provider?.startsWith("devin-cli")) {
+    const dab = provider?.startsWith("devin-dab");
+    const found =
+      (dab ? null : await fromConfig(home)) ??
+      (await fromBridge(home, provider === "devin-dab-review"));
+    if (found) return found;
   }
-  // Only Devin ACP Bridge installed: its own config names the real devin executable (the
-  // provider command of the bridge is a node proxy, which is not a Devin command).
-  try {
-    const dab = JSON.parse(
-      await readFile(
-        join(
-          process.env.DAB_STATE_DIR ??
-            join(process.env.USERPROFILE ?? home ?? ".", ".devin-acp-bridge"),
-          "dab.json",
-        ),
-        "utf8",
-      ),
-    );
-    const exe = dab?.agent?.exe;
-    if (typeof exe === "string" && exe.trim()) {
-      const args: unknown = dab.agent.args;
-      const rest = Array.isArray(args)
-        ? args.filter((x): x is string => typeof x === "string")
-        : [];
-      return [
-        exe,
-        ...(rest.length && rest[rest.length - 1] === "acp"
-          ? rest.slice(0, -1)
-          : rest),
-      ];
-    }
-  } catch {
-    // fall through to the default install
-  }
-  const local = process.env.LOCALAPPDATA;
-  if (!local) throw Error("Devin の実行ファイルを特定できません");
-  return [
-    join(
-      local,
-      "Programs",
-      "Devin Next",
-      "resources",
-      "app",
-      "extensions",
-      "windsurf",
-      "devin",
-      "bin",
-      "devin.exe",
-    ),
-  ];
+  const channel = session.channel ?? selectedChannel();
+  const exe = devinCliExe(channel);
+  if (exe) return [exe];
+  throw Error(
+    "Devin CLI（" +
+      (channel === "next" ? "NEXT" : "無印") +
+      "）がありません。設定 > プラグイン > Devin CLI から取得してください",
+  );
 }

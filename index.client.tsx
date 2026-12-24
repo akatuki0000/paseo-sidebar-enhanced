@@ -310,6 +310,7 @@ function Sidebar({
   const [forkSource, setForkSource] = useState<{
     source: NativeForkSource;
     parentNativeId: string;
+    command: string;
     cwd: string;
     title: string;
   } | null>(null);
@@ -3172,7 +3173,7 @@ function Sidebar({
                         ...field,
                       }}
                     >
-                      devin --resume {forkSource.parentNativeId}
+                      {forkSource.command} --resume {forkSource.parentNativeId}
                     </Text>
                     <Text style={label}>
                       2. /fork または /fork [step] を実行し、分岐した会話を
@@ -3185,7 +3186,7 @@ function Sidebar({
                         ...field,
                       }}
                     >
-                      devin list --format json
+                      {forkSource.command} list --format json
                     </Text>
                     <Text style={label}>
                       3.

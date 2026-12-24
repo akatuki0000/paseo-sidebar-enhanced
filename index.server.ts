@@ -9,6 +9,7 @@ import {
   checkForkTarget,
   encodeNativeId,
   devinSessionIdOf,
+  channelOf,
   nativeIdOf,
   verifySharedContext,
 } from "./server/native-fork.ts";
@@ -94,8 +95,7 @@ export default function contribute(server: PluginServerContext) {
   // Checking whose process a log is takes seconds: the answer holds for a while.
   const owned = new Map<string, { log: DevinLog; until: number }>();
   const readContext = createContextReader({
-    async run(args, cwd) {
-      const [command, ...rest] = await devinCommand(process.env.PASEO_HOME);
+    async run([command, ...rest], args, cwd) {
       const { stdout } = await execCommand(
         command,
         // Without it Devin may start a background daemon just to answer.
@@ -122,7 +122,11 @@ export default function contribute(server: PluginServerContext) {
     const a = (await paseo.agents.ref(agent).refresh())?.agent;
     const session = a && devinSessionIdOf(a);
     if (!a?.cwd || !session) throw Error("Devin のセッションを特定できません");
-    return readContext(session, a.cwd);
+    const command = await devinCommand(process.env.PASEO_HOME, {
+      provider: a.provider,
+      channel: channelOf(a),
+    });
+    return readContext(session, a.cwd, command);
   });
   // Paseo agent → Devin session. It does not change while the agent exists.
   const devinSessions = new Map<string, string>();
@@ -314,7 +318,10 @@ export default function contribute(server: PluginServerContext) {
     if (!native) throw Error("親の Devin セッションIDを特定できません");
     // The parent receives no prompt: its transcript is read with session/load and
     // summarized by a separate summarizer session, as Devin Desktop does.
-    const command = await devinCommand(process.env.PASEO_HOME);
+    const command = await devinCommand(process.env.PASEO_HOME, {
+      provider: a.provider,
+      channel: channelOf(a),
+    });
     let transcript: string;
     try {
       transcript = await readTranscript(command, native, a.cwd);
@@ -334,8 +341,13 @@ export default function contribute(server: PluginServerContext) {
   server.handle(prepareNativeFork, async (input, { paseo }) => {
     await identity(input.host);
     const { parent, parentNativeId } = await checkForkSource(paseo, input);
+    const command = await devinCommand(process.env.PASEO_HOME, {
+      provider: parent.provider,
+      channel: channelOf(parent),
+    });
     return {
       parentNativeId,
+      command: "& " + command.map((x) => "'" + x.replace(/'/g, "''") + "'").join(" "),
       cwd: parent.cwd,
       title: parent.title ?? parent.id,
     };
@@ -393,7 +405,7 @@ export default function contribute(server: PluginServerContext) {
         [
           "agent",
           "import",
-          encodeNativeId(request.forkId),
+          encodeNativeId(request.forkId, channelOf(parent)),
           "--provider",
           parent.provider,
           "--cwd",

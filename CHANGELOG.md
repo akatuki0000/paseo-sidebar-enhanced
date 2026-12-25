@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-alpha.48
+
+- Sessions of the "Devin Codemap" provider (`devin-cli-codemap`) of the "Devin CLI" plugin get the Devin features of the sidebar too.
+
 ## 0.1.0-alpha.47
 
 - Sessions of the "Devin CLI" plugin (`devin-cli`, `devin-cli-swe-check`) get every Devin feature of the sidebar. Lists, summaries and native forks use the CLI of the channel (NEXT or stable) the session was created with.

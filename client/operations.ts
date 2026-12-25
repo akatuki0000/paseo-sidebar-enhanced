@@ -80,7 +80,7 @@ export async function prepareChild(
 // systemPrompt but the model never sees it, so the instructions are placed at the start of
 // the first message instead, the same way the client attaches <parent_session_context>.
 // The list is a plugin setting; this is its default.
-export const DEFAULT_INLINE_PROVIDERS = ["devin-acp", "devin-cli", "devin-cli-swe-check"];
+export const DEFAULT_INLINE_PROVIDERS = ["devin-acp", "devin-cli", "devin-cli-swe-check", "devin-cli-codemap"];
 const BLOCK_START = '<system_prompt note="Paseo agent profile';
 export function profileInstructionBlock(name: string, system: string) {
   return (

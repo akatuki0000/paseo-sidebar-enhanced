@@ -89,12 +89,13 @@ export const summarizeParent = defineRpc({
   output: z.object({ summary: z.string() }),
 });
 // Providers that run Devin CLI over ACP: devin-acp, those of the "Devin CLI" plugin (devin-cli,
-// devin-cli-swe-check) and the Devin ACP Bridge ones (devin-dab, devin-dab-review). They share the Devin session ids, so every Devin feature of the
+// devin-cli-swe-check, devin-cli-codemap) and the Devin ACP Bridge ones (devin-dab, devin-dab-review). They share the Devin session ids, so every Devin feature of the
 // sidebar (folders, parents, resume, summaries, child sessions) treats them alike.
 export const DEVIN_PROVIDER_IDS: readonly string[] = [
   "devin-acp",
   "devin-cli",
   "devin-cli-swe-check",
+  "devin-cli-codemap",
   "devin-dab",
   "devin-dab-review",
 ];

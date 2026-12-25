@@ -337,7 +337,7 @@ import { usageFromPlan } from "../server/devin-usage.ts";
 }
 {
   const { withProfileInstructions, insertProfileInstructions, profileInstructionBlock, DEFAULT_INLINE_PROVIDERS } = await import("../client/operations.ts");
-  assert.deepEqual(DEFAULT_INLINE_PROVIDERS, ["devin-acp", "devin-cli", "devin-cli-swe-check"]);
+  assert.deepEqual(DEFAULT_INLINE_PROVIDERS, ["devin-acp", "devin-cli", "devin-cli-swe-check", "devin-cli-codemap"]);
   const plan = (provider) => ({ provider, profile: { id: "p", name: "Planner", provider, systemPrompt: "Plan first." } });
   // The provider list is a setting: another provider can be added, or Devin removed.
   assert(withProfileInstructions(plan("other-acp"), "task", ["devin-acp", "other-acp"]).startsWith("<system_prompt"));
@@ -358,7 +358,7 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   const { devinSessionIdOf, encodeNativeId } = await import("../server/native-fork.ts");
   assert(isDevinProvider("devin-acp") && isDevinProvider("devin-dab") && isDevinProvider("devin-dab-review"));
   assert(!isDevinProvider("codex") && !isDevinProvider("") && !isDevinProvider(undefined) && !isDevinProvider(null));
-  assert.deepEqual([...DEVIN_PROVIDER_IDS], ["devin-acp", "devin-cli", "devin-cli-swe-check", "devin-dab", "devin-dab-review"]);
+  assert.deepEqual([...DEVIN_PROVIDER_IDS], ["devin-acp", "devin-cli", "devin-cli-swe-check", "devin-cli-codemap", "devin-dab", "devin-dab-review"]);
   const mk = (provider, persistence) => ({ provider, persistence });
   for (const provider of ["devin-dab", "devin-dab-review"]) {
     assert.equal(devinSessionIdOf(mk(provider, { provider, sessionId: "sample-slug", nativeHandle: "sample-slug" })), "sample-slug");

@@ -72,7 +72,12 @@ import {
 export default function contribute(server: PluginServerContext) {
   const pending = new Map<
     string,
-    { request: LifecycleRequest; revision: string; expires: number }
+    {
+      request: LifecycleRequest;
+      revision: string;
+      affected: string[];
+      expires: number;
+    }
   >();
   let busy = false;
   const hostProtection = server.registerSettings(protection);
@@ -508,8 +513,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(previewLifecycle, async (input, { paseo }) => {
     await identity(input.host);
     await checkProtection(input.id);
-    const notes: string[] = [];
-    const record = await validateLeaf(paseo, input, notes);
+    const notes: string[] = [],
+      affected: string[] = [];
+    const record = await validateLeaf(paseo, input, notes, affected);
     if (
       input.operation === "delete" &&
       (!process.env.PASEO_CLI || !isAbsolute(process.env.PASEO_CLI))
@@ -519,7 +525,12 @@ export default function contribute(server: PluginServerContext) {
       if (entry.expires < Date.now()) pending.delete(token);
     const token = randomUUID(),
       expires = Date.now() + 30000;
-    pending.set(token, { request: input, revision: record.updatedAt, expires });
+    pending.set(token, {
+      request: input,
+      revision: record.updatedAt,
+      affected,
+      expires,
+    });
     return {
       token,
       title: record.title ?? record.id,
@@ -544,9 +555,15 @@ export default function contribute(server: PluginServerContext) {
     try {
       const home = await identity(request.host);
       await checkProtection(request.id);
-      const actual = await validateLeaf(paseo, request);
+      const affected: string[] = [];
+      const actual = await validateLeaf(paseo, request, [], affected);
       if (review.expires < Date.now()) throw Error("確認期限切れです");
-      if (actual.updatedAt !== review.revision)
+      // A new child does not touch the session itself. Fewer are fine: a bulk operation puts
+      // the children away before their parent.
+      if (
+        actual.updatedAt !== review.revision ||
+        affected.some((id) => !review.affected.includes(id))
+      )
         throw Error("状態が変化しました。再確認してください");
       if (request.operation === "archive") {
         await paseo.agents.ref(request.id).archive();

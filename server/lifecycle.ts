@@ -36,6 +36,8 @@ export async function validateLeaf(
   api: PaseoApi,
   input: LifecycleRequest,
   notes: string[] = [],
+  // Ids of the other sessions the operation changes.
+  affected: string[] = [],
 ) {
   if (input.protected)
     throw Error("ピン留め・端末保護、または対象不明のため実行できません");
@@ -73,11 +75,28 @@ export async function validateLeaf(
     (actual.backgroundWork?.count ?? 0) > 0
   )
     notes.push("実行中の処理があります。中断されます");
-  const children = [...directory.values()].filter(
-    (a) => a.labels["paseo.parent-agent-id"] === input.id,
-  ).length;
-  if (children)
-    notes.push("サブエージェント" + children + "件が残ります（親を失います）");
+  const children = (id: string) =>
+    [...directory.values()].filter(
+      (a) => a.labels["paseo.parent-agent-id"] === id,
+    );
+  if (input.operation === "delete") {
+    affected.push(...children(input.id).map((a) => a.id));
+    if (affected.length)
+      notes.push("サブエージェント" + affected.length + "件が残ります（親を失います）");
+  } else {
+    // Paseo archives everything below a session with it.
+    const below = new Map<string, PaseoAgent>();
+    const open = [input.id];
+    for (let id = open.pop(); id !== undefined; id = open.pop())
+      for (const a of children(id))
+        if (a.id !== input.id && !below.has(a.id)) {
+          below.set(a.id, a);
+          open.push(a.id);
+        }
+    for (const a of below.values()) if (!a.archivedAt) affected.push(a.id);
+    if (affected.length)
+      notes.push("配下のサブエージェント" + affected.length + "件も一緒にアーカイブされます");
+  }
   if (
     Object.entries(actual.labels).some(
       ([k, v]) => k.startsWith("paseo.open-agent-tab.") && v === "true",

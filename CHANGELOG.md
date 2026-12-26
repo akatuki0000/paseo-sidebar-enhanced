@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.50
+
+- Fix: the confirmation for archiving a session with sub-agents said that they remain. Paseo archives everything below a session with it; the confirmation now says so, with their number.
+- Fix: a sub-agent created after the confirmation was shown was archived along with its parent, or lost it, without having been named. The operation is now refused and has to be confirmed again.
+
 ## 0.1.0-alpha.49
 
 - Fix: the 成果物 section of the activity tab kept files that were deleted or moved, and paths an answer named that never existed. Only files the host has are listed now; they are checked when the history changes and every 15 seconds while the section is open. A file that comes back is listed again.

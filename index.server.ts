@@ -43,6 +43,8 @@ import { quotaChanged, refreshQuota } from "./shared/quota.ts";
 import { createContextReader } from "./server/devin-context.ts";
 import { createConnectionReader } from "./server/connections.ts";
 import { sessionConnections, shellProcesses } from "./shared/connections.ts";
+import { findMissing } from "./server/files.ts";
+import { missingFiles } from "./shared/files.ts";
 import {
   createShellReader,
   devinLogDirs,
@@ -157,6 +159,9 @@ export default function contribute(server: PluginServerContext) {
     if (!a?.cwd) throw Error("セッションのフォルダを確認できません");
     return readConnections(a.cwd);
   });
+  server.handle(missingFiles, async ({ paths }) => ({
+    missing: await findMissing(paths),
+  }));
   const subscribers = new Set<
     (event: {
       host: string;

@@ -1,4 +1,5 @@
 import { hideSecrets } from "../shared/redact.ts";
+import { FILE_CHECK_LIMIT } from "../shared/files.ts";
 import type { getPaseoClient } from "@getpaseo/plugin/client";
 import {
   countDiff,
@@ -181,6 +182,12 @@ export const activeCalls = (
   );
 export const changesOf = (a: Activity | undefined) =>
   fileChanges(Object.values(a?.files ?? {}), identity);
+// The history keeps naming files that were deleted, moved or never there: only `missing`, what the
+// host does not have, tells. More are kept than shown, so existing files take the freed rows.
+export const presentOutputs = (
+  outputs: readonly OutputFile[],
+  missing: ReadonlySet<string>,
+) => outputs.filter((o) => !missing.has(o.path)).slice(0, OUTPUT_LIMIT);
 export function usesOf(a: Activity | undefined, kind: "skill" | "mcp") {
   const counts = new Map<string, number>();
   for (const u of Object.values(a?.used ?? {}))
@@ -231,7 +238,7 @@ export function collect(
   return {
     outputs: [...files.values()]
       .sort((a, b) => b.seq - a.seq)
-      .slice(0, OUTPUT_LIMIT),
+      .slice(0, FILE_CHECK_LIMIT),
     subagents,
     files: calls,
     used,

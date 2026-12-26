@@ -464,7 +464,7 @@ import { usageFromPlan } from "../server/devin-usage.ts";
 }
 {
   // Activity panel: which files of a session count as its outputs.
-  const { mentionedPaths, isOutputPath, createdPath, collect, readActivity, runningSubagents } =
+  const { mentionedPaths, isOutputPath, createdPath, collect, presentOutputs, readActivity, runningSubagents } =
     await import("../client/activity.ts");
   assert.deepEqual(
     mentionedPaths(
@@ -494,9 +494,28 @@ import { usageFromPlan } from "../server/devin-usage.ts";
   assert.deepEqual(runningSubagents({ ...first }), [{ id: "s1", name: "調査" }]);
   assert.deepEqual(runningSubagents({ ...collect([{ seq: 7, item: call({ type: "sub_agent" }, "completed", "s1") }], "C:\\w", first) }), []);
   const many = Array.from({ length: 60 }, (_, i) => ({ seq: i, item: call({ type: "write", filePath: `f${i}.md` }) }));
-  const capped = collect(many, "C:/w").outputs;
+  const kept = collect(many, "C:/w").outputs;
+  const capped = presentOutputs(kept, new Set());
   assert.equal(capped.length, 50);
   assert.equal(capped[0].path, "C:/w/f59.md");
+  // Files that are gone leave their rows to older ones that exist.
+  const present = presentOutputs(kept, new Set(["C:/w/f59.md", "C:/w/f57.md"]));
+  assert.deepEqual([present.length, present[0].path, present[1].path, present[49].path], [50, "C:/w/f58.md", "C:/w/f56.md", "C:/w/f8.md"]);
+  {
+    const { findMissing } = await import("../server/files.ts");
+    const here = resolve("package.json"), gone = resolve("no-such-file.md"), below = resolve("package.json/x.md");
+    assert.deepEqual(await findMissing([here, gone, below, "relative.md"]), [gone, below]);
+    const asked = [];
+    const check = async (p) => {
+      asked.push(p);
+      if (p.endsWith("slow.md")) return new Promise(() => {});
+      throw Object.assign(Error("x"), { code: p.endsWith("denied.md") ? "EACCES" : "ENOENT" });
+    };
+    const [slow, denied, lost] = ["slow.md", "denied.md", "lost.md"].map((n) => resolve(n));
+    assert.deepEqual(await findMissing([slow, denied, lost, "//server/share/a.md", "\\\\server\\share\\a.md"], check, 20), [lost]);
+    assert.deepEqual(asked, [slow, denied, lost], "network paths are not touched");
+    console.log("PASS outputs whose file is gone are left out");
+  }
   // Paging: back to the start the first time, only to the known part afterwards.
   const history = Array.from({ length: 250 }, (_, i) => ({ seqStart: i + 1, seqEnd: i + 1, item: call({ type: "write", filePath: `h${i + 1}.md` }) }));
   let calls = 0, epoch = "e";

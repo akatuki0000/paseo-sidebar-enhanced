@@ -13,10 +13,12 @@ import {
   shellProcesses,
   type Connections,
 } from "../shared/connections.ts";
+import { missingFiles } from "../shared/files.ts";
 import { fileIcon } from "./file-icons.ts";
 import {
   changesOf,
   fileName,
+  presentOutputs,
   readActivity,
   activeCalls,
   runningCall,
@@ -93,6 +95,10 @@ const calls: Record<RunningCall["kind"], { name: string; icon: string }> = {
 };
 // The programs below a shell are read again this often while they are shown.
 const PROCESS_POLL = 10000;
+// Files can be deleted or moved without a word in the history: the shown outputs are checked again
+// this often.
+const FILE_POLL = 15000;
+const absent = new Map<string, ReadonlySet<string>>();
 const mcpWords: Record<McpState, string> = {
   connected: "接続済み",
   connecting: "接続中",
@@ -476,6 +482,43 @@ export function ActivityPanel({
     };
   }, [online, id, cacheKey, linksRound]);
 
+  // Outputs whose file is gone from the host are left out. Unknown until the first answer.
+  const readMissing = useRpc(missingFiles);
+  const readMissingRef = useRef(readMissing);
+  readMissingRef.current = readMissing;
+  const [missing, setMissing] = useState(() => absent.get(cacheKey));
+  const named = activity?.outputs;
+  const outputsShown = view.outputsOpen;
+  useEffect(() => {
+    if (!online || !named) return;
+    let current = true,
+      timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const paths = named.map((o) => o.path);
+        const next = new Set(
+          paths.length ? (await readMissingRef.current({ paths })).missing : [],
+        );
+        if (!current) return;
+        absent.delete(cacheKey);
+        absent.set(cacheKey, next);
+        if (absent.size > 30) absent.delete(absent.keys().next().value!);
+        setMissing(next);
+      } catch {
+        if (!current) return;
+        // Without an answer nothing is hidden that was not known to be gone.
+        setMissing((old) => old ?? new Set());
+      }
+      if (outputsShown && named.length)
+        timer = setTimeout(() => void poll(), FILE_POLL);
+    };
+    void poll();
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [online, cacheKey, named, outputsShown]);
+
   // The programs below the shell whose row is open.
   const readProcesses = useRpc(shellProcesses);
   const readProcessesRef = useRef(readProcesses);
@@ -520,7 +563,8 @@ export function ActivityPanel({
 
   // A sub-agent call left open by a stopped turn is not running any more.
   const helpers = agent.running ? runningSubagents(activity) : [];
-  const outputs = activity?.outputs ?? [];
+  const outputs =
+    missing || !online ? presentOutputs(named ?? [], missing ?? new Set()) : [];
   // A call left open by a stopped turn is not running either. A command is
   // listed as its shell where the host found one.
   const active = agent.running
@@ -823,7 +867,7 @@ export function ActivityPanel({
           {problem
             ? words(problem)
             : !outputs.length &&
-              words(activity || !online ? "なし" : "読み込み中…")}
+              words((activity && missing) || !online ? "なし" : "読み込み中…")}
           {activity?.truncated && words("直近の履歴のみを対象にしています")}
         </>
       ),

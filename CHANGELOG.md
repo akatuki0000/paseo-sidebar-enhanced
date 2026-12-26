@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.49
+
+- Fix: the 成果物 section of the activity tab kept files that were deleted or moved, and paths an answer named that never existed. Only files the host has are listed now; they are checked when the history changes and every 15 seconds while the section is open. A file that comes back is listed again.
+- A file that cannot be checked (no permission, a drive that does not answer, a network path) stays in the list.
+
 ## 0.1.0-alpha.48
 
 - Sessions of the "Devin Codemap" provider (`devin-cli-codemap`) of the "Devin CLI" plugin get the Devin features of the sidebar too.

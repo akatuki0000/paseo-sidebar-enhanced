@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-alpha.51
+
+- Fix: a new session or Devin child session created in another workspace than the one on screen was not shown; its tab opened out of sight. Its workspace is now shown too.
+
 ## 0.1.0-alpha.50
 
 - Fix: the confirmation for archiving a session with sub-agents said that they remain. Paseo archives everything below a session with it; the confirmation now says so, with their number.

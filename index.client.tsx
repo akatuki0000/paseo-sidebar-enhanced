@@ -1946,9 +1946,18 @@ function Sidebar({
       if (plan.independent) {
         // Show the empty chat of the new agent, as Paseo's own "new agent" does.
         try {
-          client?.workspaceLayout(plan.parent.workspace).open({
+          const { host, workspace } = plan.parent;
+          client?.workspaceLayout(workspace).open({
             panelId: "paseo/agent",
             params: { agentId: createdId },
+          });
+          // The session's workspace need not be the one on screen. Not openAgent: Paseo reports a
+          // session it has not listed yet as unavailable.
+          navigation.openWorkspace({
+            kind: "workspace",
+            key: key(host, workspace),
+            hostId: host,
+            id: workspace,
           });
         } catch {
           // The session exists; it can be opened from the list.
